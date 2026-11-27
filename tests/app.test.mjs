@@ -1,0 +1,662 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {readFileSync} from "node:fs";
+import {JSDOM} from "jsdom";
+
+const dom = new JSDOM("<!doctype html><html><body></body></html>", {url: "http://localhost/"});
+globalThis.window = dom.window;
+globalThis.document = dom.window.document;
+globalThis.HTMLElement = dom.window.HTMLElement;
+globalThis.Event = dom.window.Event;
+globalThis.KeyboardEvent = dom.window.KeyboardEvent;
+globalThis.MouseEvent = dom.window.MouseEvent;
+globalThis.CustomEvent = dom.window.CustomEvent;
+globalThis.CSS = {escape: value => String(value).replace(/[^a-zA-Z0-9_-]/g, character => `\\${character}`)};
+globalThis.ResizeObserver = class {
+  observe() {}
+  disconnect() {}
+};
+
+const messages = [];
+const confirmations = [];
+let configured = {};
+let pinned = [];
+let dialogConfirm = false;
+
+class ApplicationV2 {
+  static DEFAULT_OPTIONS = {position: {}};
+  static #instances = 0;
+  element = null;
+  options = {};
+  rendered = false;
+  constructor(options = {}) {
+    this.options = {...this.constructor.DEFAULT_OPTIONS, ...options};
+    this.options.position = {...(this.constructor.DEFAULT_OPTIONS.position ?? {}), ...(options.position ?? {})};
+    this.id = `app-${ApplicationV2.#instances++}`;
+  }
+  _initializeApplicationOptions(options) { return options; }
+  async render() {
+    const frame = document.createElement("div");
+    frame.className = "application";
+    const content = document.createElement("div");
+    content.className = "window-content mod-manager-content";
+    frame.append(content);
+    this.element = frame;
+    const result = this._renderHTML({}, {isFirstRender: true});
+    this._replaceHTML(result, content, {});
+    document.body.append(frame);
+    this.rendered = true;
+    await this._onRender({}, {isFirstRender: true});
+    return this;
+  }
+  _replaceHTML(result, content) { content.replaceChildren(result); }
+  async _onRender() {}
+  _onClose() {}
+  _onPosition() {}
+  async close() {
+    this.rendered = false;
+    this.element?.remove();
+    this.element = null;
+    this._onClose();
+    return this;
+  }
+}
+
+class DialogV2 {
+  static async confirm(options) {
+    confirmations.push(options);
+    return dialogConfirm;
+  }
+  constructor(options) { this.options = options; }
+  render() { return this; }
+}
+
+const enTable = JSON.parse(readFileSync(new URL("../module/lang/en.json", import.meta.url), "utf8"));
+const localize = key => enTable[key] ?? key;
+
+globalThis.foundry = {
+  applications: {
+    api: {
+      ApplicationV2,
+      DialogV2
+    },
+    sidebar: {apps: {ModuleManagement: class { render() {} }}}
+  },
+  utils: {
+    debouncedReload: () => { messages.push("reload"); }
+  }
+};
+
+globalThis.game = {
+  modules: [],
+  system: {id: "dnd5e", version: "5.2.5", relationships: {requires: []}},
+  world: {relationships: {requires: []}},
+  user: {can: () => true},
+  i18n: {
+    lang: "en",
+    localize,
+    format: (key, data = {}) => localize(key).replace(/\{(\w+)\}/g, (_, name) => String(data[name] ?? "")),
+    getListFormatter: () => ({format: values => values.join(", ")})
+  },
+  settings: {
+    get(namespace, key) {
+      if (namespace === "core" && key === "moduleConfiguration") return {...configured};
+      if (namespace === "mod-manager" && key === "pinnedModules") return [...pinned];
+      return {};
+    },
+    async set(namespace, key, value) {
+      if (namespace === "core" && key === "moduleConfiguration") configured = {...value};
+      if (namespace === "mod-manager" && key === "pinnedModules") pinned = [...value];
+    }
+  },
+  socket: {emit: () => {}}
+};
+
+globalThis.ui = {notifications: {error: message => messages.push(message), info: message => messages.push(message)}};
+
+const {ModManagerApp} = await import("../module/scripts/app.mjs");
+
+function mod(id, overrides = {}) {
+  return {
+    id,
+    title: overrides.title ?? id,
+    version: overrides.version ?? "1.0.0",
+    active: overrides.active ?? false,
+    description: "<p>A module</p>",
+    authors: [{name: "Tester"}],
+    tags: [],
+    relationships: overrides.relationships ?? {},
+    availability: overrides.availability ?? 1,
+    incompatibleWithCoreVersion: overrides.incompatibleWithCoreVersion ?? false,
+    packs: [],
+    scripts: [],
+    esmodules: []
+  };
+}
+
+function reset(modules, config = {}, initialPins = []) {
+  configured = {...config};
+  pinned = [...initialPins];
+  messages.length = 0;
+  confirmations.length = 0;
+  dialogConfirm = false;
+  game.modules = modules;
+  game.world.relationships.requires = [];
+  document.body.replaceChildren();
+}
+
+async function render() {
+  const app = new ModManagerApp();
+  await app.render({force: true});
+  return app;
+}
+
+function row(app, id) {
+  return app.element.querySelector(`.mm-row[data-node-id="${id}"]`);
+}
+
+function keydown(target, key) {
+  const event = new KeyboardEvent("keydown", {key, bubbles: true, cancelable: true});
+  target.dispatchEvent(event);
+  return event;
+}
+
+const nextTurn = () => new Promise(resolve => setTimeout(resolve, 0));
+
+test("renders compact grouped rows with aligned controls and no default details", async () => {
+  reset([
+    mod("lib", {active: true}),
+    mod("feature", {active: true, relationships: {requires: [{id: "lib", type: "module"}]}}),
+    mod("grandchild", {active: false, relationships: {requires: [{id: "feature", type: "module"}]}}),
+    mod("deep", {relationships: {requires: [{id: "grandchild"}]}}),
+    mod("side", {relationships: {requires: [{id: "lib"}]}}),
+    mod("idle")
+  ], {lib: true, feature: true});
+  const app = await render();
+  assert.equal(app.element.querySelectorAll(".mm-group").length, 2);
+  assert.equal(app.element.querySelectorAll(".mm-row").length, 6);
+  for (const [id, guides] of [
+    ["lib", []], ["feature", ["tee"]], ["grandchild", ["pipe", "elbow"]],
+    ["deep", ["pipe", "blank", "elbow"]], ["side", ["elbow"]], ["idle", []]
+  ]) {
+    const item = row(app, id);
+    assert.equal(item.dataset.depth, String(guides.length));
+    assert.equal(item.firstElementChild.className, "mm-row__switch");
+    assert.equal(item.querySelector("button, input"), item.firstElementChild.querySelector('input[type="checkbox"]'));
+    assert.deepEqual(Array.from(item.children, child => child.className), [
+      "mm-row__switch", "mm-row__name", "mm-row__statuses", "mm-row__actions"
+    ]);
+    const tree = item.querySelector(".mm-tree");
+    assert.equal(tree.getAttribute("aria-hidden"), "true");
+    assert.deepEqual(Array.from(tree.children, segment => [...segment.classList]), guides.map(guide => ["mm-tree__seg", `mm-tree__seg--${guide}`]));
+    assert.equal(item.querySelector(".mm-row__main").dataset.tooltip, `${id} · v1.0.0`);
+    assert.doesNotMatch(item.textContent, /v1\.0\.0|Tester/);
+  }
+  assert.equal(row(app, "lib").classList.contains("has-children"), true);
+  assert.equal(row(app, "idle").classList.contains("has-children"), false);
+  assert.equal(app.element.querySelector(".mm-graph-overlay").hidden, true);
+  assert.equal(app.element.querySelectorAll(".mm-node").length, 0);
+  assert.match(app.element.querySelector(".mm-footer-status").textContent, /All changes saved/);
+  assert.equal(app.element.querySelector(".mm-summary, .mm-banner, .mm-catalog__head, .mm-row__meta, .mm-overview, .mm-details"), null);
+  assert.equal(app.element.querySelector(".mm-workspace").classList.contains("has-selection"), false);
+  await app.close({allowUnsaved: true});
+});
+
+test("graph opens on demand across triggers and closes cleanly with Escape", async () => {
+  reset([
+    mod("lib", {active: true}),
+    mod("feature", {active: true, relationships: {requires: [{id: "lib", type: "module"}]}}),
+    mod("idle")
+  ], {lib: true, feature: true}, ["feature"]);
+  const app = await render();
+
+  // Toolbar trigger opens graph overlay.
+  const graph = app.element.querySelector('.mm-toolbar [data-action="open-graph"]');
+  graph.click();
+  assert.equal(app.element.querySelector(".mm-graph-overlay").hidden, false);
+  assert.ok(app.element.querySelectorAll(".mm-node").length >= 2);
+
+  // Escape closes only the graph overlay, leaving the manager open.
+  keydown(document.activeElement, "Escape");
+  assert.equal(app.element.querySelector(".mm-graph-overlay").hidden, true);
+  assert.equal(app.rendered, true);
+  assert.equal(document.activeElement, graph);
+
+  // Group header trigger opens in group scope.
+  app.element.querySelector('[data-group-id="eco:lib"] [data-action="open-graph-group"]').click();
+  assert.equal(app.element.querySelector(".mm-graph-overlay").hidden, false);
+  assert.equal(app.element.querySelector('[data-action="scope-group"]').hidden, false);
+  assert.equal(app.element.querySelector('[data-action="scope-group"]').classList.contains("is-active"), true);
+  assert.equal(app.element.querySelectorAll(".mm-node").length, 2);
+  keydown(document.activeElement, "Escape");
+  assert.equal(app.element.querySelector(".mm-graph-overlay").hidden, true);
+  assert.equal(document.activeElement, app.element.querySelector('[data-group-id="eco:lib"] [data-action="open-graph-group"]'));
+  document.activeElement.click();
+
+  // Clicking a graph node updates quickbar and allows locating back in main list.
+  app.element.querySelector('.mm-node[data-node-id="lib"]').dispatchEvent(new dom.window.MouseEvent("click", {bubbles: true}));
+  assert.equal(app.element.querySelector(".mm-graph-selection").hidden, false);
+  assert.match(app.element.querySelector(".mm-graph-selection").textContent, /lib/);
+  app.element.querySelector('[data-action="locate-selection"]').click();
+  assert.equal(app.element.querySelector(".mm-graph-overlay").hidden, true);
+  assert.equal(app.element.querySelector('.mm-row[data-node-id="lib"]').classList.contains("is-selected"), true);
+  await app.close({allowUnsaved: true});
+});
+
+test("starred shelf appears, allows direct toggling, and persists stars", async () => {
+  reset([mod("lib"), mod("feature", {relationships: {requires: [{id: "lib"}]}})]);
+  const app = await render();
+  assert.equal(app.element.querySelector(".mm-starred").hidden, true);
+
+  app.element.querySelector('.mm-row[data-node-id="feature"] [data-action="toggle-pin"]').click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(pinned, ["feature"]);
+  assert.equal(app.element.querySelector(".mm-starred").hidden, false);
+  assert.equal(app.element.querySelector(".mm-starred__count").textContent, "1");
+  assert.equal(app.element.querySelector(".mm-starred__active, .mm-starred-card__meta"), null);
+  const card = app.element.querySelector(".mm-starred-card");
+  const pinnedGraph = app.element.querySelector('[data-action="open-graph-pinned"]');
+  assert.equal(pinnedGraph.textContent, "");
+  assert.equal(pinnedGraph.getAttribute("aria-label"), pinnedGraph.dataset.tooltip);
+  assert.equal(card.textContent, "feature");
+  assert.equal(card.querySelector("button, input"), card.firstElementChild.querySelector("input"));
+  assert.ok(card.querySelector(".mm-row__actions .is-pinned .fa-solid.fa-star"));
+  assert.ok(card.querySelector(".mm-row__actions [data-action='open-graph-module']"));
+
+  const starredInput = app.element.querySelector('.mm-starred-card[data-node-id="feature"] input[data-action="toggle-module"]');
+  starredInput.checked = true;
+  starredInput.dispatchEvent(new dom.window.Event("change", {bubbles: true}));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(app.element.querySelector('.mm-row[data-node-id="lib"] input').checked, true);
+  assert.equal(app.element.querySelector('.mm-row[data-node-id="feature"] input').checked, true);
+
+  app.element.querySelector('.mm-starred-card[data-node-id="feature"] [data-action="toggle-pin"]').click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.deepEqual(pinned, []);
+  assert.equal(app.element.querySelector(".mm-starred").hidden, true);
+  await app.close({allowUnsaved: true});
+});
+
+test("group collapse persists across renders, auto-expands on search, and switches to flat view", async () => {
+  reset([
+    mod("lib", {active: true}),
+    mod("feature", {active: true, relationships: {requires: [{id: "lib"}]}}),
+    mod("idle")
+  ], {lib: true, feature: true});
+  const app = await render();
+
+  app.element.querySelector('[data-group-id="eco:lib"] [data-action="toggle-group"]').click();
+  assert.equal(app.element.querySelector('[data-group-id="eco:lib"]').classList.contains("is-collapsed"), true);
+  assert.equal(app.element.querySelectorAll('[data-group-id="eco:lib"] .mm-row').length, 0);
+
+  // Searching auto-expands without losing the collapsed state for when cleared.
+  const search = app.element.querySelector(".mm-search input");
+  search.value = "feature";
+  search.dispatchEvent(new dom.window.Event("input", {bubbles: true}));
+  assert.equal(app.element.querySelectorAll(".mm-row").length, 1);
+  assert.equal(app.element.querySelector('[data-group-id="eco:lib"]').classList.contains("is-collapsed"), false);
+  assert.equal(row(app, "feature").dataset.depth, "0");
+  assert.equal(row(app, "feature").querySelectorAll(".mm-tree__seg").length, 0);
+  const breadcrumb = row(app, "feature").querySelector(".mm-row__breadcrumb");
+  assert.equal(breadcrumb.firstElementChild.textContent, "lib");
+  assert.equal(breadcrumb.lastElementChild.textContent, "›");
+  assert.equal(row(app, "feature").querySelector(".mm-row__title mark").textContent, "feature");
+  assert.equal(app.element.querySelector('[data-group-id="eco:lib"] .mm-group__ratio').textContent, "2/2");
+
+  search.value = "";
+  search.dispatchEvent(new dom.window.Event("input", {bubbles: true}));
+  assert.equal(app.element.querySelector('[data-group-id="eco:lib"]').classList.contains("is-collapsed"), true);
+
+  // Switch to flat view and filter.
+  app.element.querySelector('[data-action="view-flat"]').click();
+  assert.equal(app.element.querySelector(".mm-groups").hidden, true);
+  assert.equal(app.element.querySelector(".mm-list--flat").hidden, false);
+  assert.equal(app.element.querySelectorAll(".mm-list--flat .mm-row").length, 3);
+  assert.equal(app.element.querySelector(".mm-tree"), null);
+  assert.equal(row(app, "feature").textContent, "feature");
+
+  app.element.querySelector('[data-filter="inactive"]').click();
+  assert.equal(app.element.querySelectorAll(".mm-list--flat .mm-row").length, 1);
+  assert.equal(app.element.querySelector(".mm-list--flat .mm-row").dataset.nodeId, "idle");
+  await app.close({allowUnsaved: true});
+});
+
+test("toolbar icons name the actions and change when all groups are collapsed", async () => {
+  reset([mod("idle")], {idle: false});
+  const app = await render();
+  const controls = app.element.querySelectorAll(".mm-toolbar__actions button");
+  assert.equal(controls.length, 4);
+  for (const control of controls) {
+    assert.equal(control.textContent, "");
+    assert.ok(control.dataset.tooltip);
+    assert.equal(control.getAttribute("aria-label"), control.dataset.tooltip);
+    assert.equal(control.tabIndex, 0);
+  }
+
+  const collapse = app.element.querySelector('[data-action="toggle-collapse-all"]');
+  assert.equal(collapse.getAttribute("aria-label"), "Collapse all");
+  assert.ok(collapse.querySelector(".fa-angles-up"));
+  collapse.click();
+  assert.ok(app.element.querySelector(".mm-group.is-collapsed"));
+  assert.equal(collapse.getAttribute("aria-label"), "Expand all");
+  assert.equal(collapse.dataset.tooltip, "Expand all");
+  assert.ok(collapse.querySelector(".fa-angles-down"));
+  collapse.click();
+  assert.equal(app.element.querySelector(".mm-group.is-collapsed"), null);
+  assert.equal(collapse.dataset.tooltip, "Collapse all");
+  await app.close({allowUnsaved: true});
+});
+
+test("optional filters stay available at zero only while selected", async () => {
+  reset([
+    mod("normal", {active: true}),
+    mod("conflicting", {relationships: {conflicts: [{id: "normal"}]}})
+  ]);
+  const app = await render();
+  const filter = key => app.element.querySelector(`[data-filter="${key}"]`);
+  const count = key => filter(key)?.querySelector(".mm-filter__count").textContent;
+  const toggle = id => row(app, id).querySelector("input").click();
+  const pin = () => row(app, "normal").querySelector('[data-action="toggle-pin"]').click();
+
+  assert.deepEqual(["all", "active", "inactive"].map(count), ["2", "1", "1"]);
+  for (const key of ["pinned", "issues", "pending"]) assert.equal(filter(key), null);
+
+  pin();
+  assert.equal(count("pinned"), "1");
+  filter("pinned").click();
+  pin();
+  assert.equal(count("pinned"), "0");
+  assert.equal(filter("pinned").getAttribute("aria-pressed"), "true");
+  assert.equal(app.element.querySelectorAll(".mm-row").length, 0);
+  filter("all").click();
+  assert.equal(filter("pinned"), null);
+
+  dialogConfirm = true;
+  toggle("conflicting");
+  await nextTurn();
+  assert.equal(count("issues"), "2");
+  assert.equal(count("pending"), "1");
+  assert.equal(count("inactive"), "0");
+  filter("issues").click();
+  toggle("conflicting");
+  assert.equal(count("issues"), "0");
+  assert.equal(filter("issues").getAttribute("aria-pressed"), "true");
+  filter("all").click();
+  assert.equal(filter("issues"), null);
+
+  toggle("normal");
+  assert.equal(count("pending"), "1");
+  assert.equal(count("active"), "0");
+  filter("pending").click();
+  toggle("normal");
+  assert.equal(count("pending"), "0");
+  assert.equal(filter("pending").getAttribute("aria-pressed"), "true");
+  filter("all").click();
+  assert.equal(filter("pending"), null);
+  await app.close({allowUnsaved: true});
+});
+
+test("enabling a dependency updates the draft and footer", async () => {
+  reset([mod("lib"), mod("feature", {relationships: {requires: [{id: "lib"}]}})]);
+  const app = await render();
+  const input = app.element.querySelector('.mm-row[data-node-id="feature"] input[data-action="toggle-module"]');
+  input.checked = true;
+  input.dispatchEvent(new dom.window.Event("change", {bubbles: true}));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(app.element.querySelector('.mm-row[data-node-id="feature"] input').checked, true);
+  assert.equal(app.element.querySelector('.mm-row[data-node-id="lib"] input').checked, true);
+  assert.match(app.element.querySelector(".mm-footer-status").textContent, /2 changes not saved/);
+  assert.equal(app.element.querySelector('[data-action="save"]').disabled, false);
+  await app.close({allowUnsaved: true});
+});
+
+test("details appear on selection and the close button restores focus to the row", async () => {
+  reset([mod("lib", {active: true}), mod("feature", {active: true, relationships: {requires: [{id: "lib"}]}})], {lib: true, feature: true});
+  const app = await render();
+  assert.equal(app.element.querySelector(".mm-details"), null);
+  row(app, "feature").querySelector(".mm-row__main").click();
+  assert.match(app.element.querySelector(".mm-details").textContent, /feature/);
+  assert.match(app.element.querySelector(".mm-details").textContent, /v1\.0\.0/);
+  assert.match(app.element.querySelector(".mm-details").textContent, /Tester/);
+  assert.match(app.element.querySelector(".mm-details").textContent, /Requires/);
+  assert.equal(app.element.querySelector(".mm-workspace").classList.contains("has-selection"), true);
+  app.element.querySelector('[data-action="close-details"]').click();
+  assert.equal(app.element.querySelector(".mm-details"), null);
+  assert.equal(app.element.querySelector(".mm-workspace").classList.contains("has-selection"), false);
+  assert.equal(document.activeElement, row(app, "feature").querySelector(".mm-row__main"));
+  await app.close({allowUnsaved: true});
+});
+
+test("Escape dismisses graph, focused query and details in order before bubbling to Foundry", async () => {
+  reset([mod("lib"), mod("feature", {relationships: {requires: [{id: "lib"}]}})]);
+  const app = await render();
+  const search = app.element.querySelector(".mm-search input");
+  const details = () => app.element.querySelector(".mm-details");
+  const title = () => row(app, "feature").querySelector(".mm-row__main");
+  title().focus();
+  title().click();
+  assert.equal(keydown(title(), "/").defaultPrevented, true);
+  assert.equal(document.activeElement, search);
+  search.value = "feature";
+  search.dispatchEvent(new Event("input", {bubbles: true}));
+
+  row(app, "feature").querySelector('[data-action="open-graph-module"]').click();
+  assert.equal(keydown(document.activeElement, "Escape").defaultPrevented, true);
+  assert.equal(app.element.querySelector(".mm-graph-overlay").hidden, true);
+  assert.equal(search.value, "feature");
+  assert.ok(details());
+
+  search.focus();
+  assert.equal(keydown(search, "Escape").defaultPrevented, true);
+  assert.equal(search.value, "");
+  assert.ok(details());
+
+  let reachedFoundry = 0;
+  const foundryKeydown = event => { if (event.key === "Escape") reachedFoundry++; };
+  window.addEventListener("keydown", foundryKeydown);
+  try {
+    assert.equal(keydown(search, "Escape").defaultPrevented, true);
+    assert.equal(reachedFoundry, 0);
+    assert.equal(details(), null);
+    assert.equal(document.activeElement, title());
+    assert.equal(app.rendered, true);
+
+    assert.equal(keydown(title(), "Escape").defaultPrevented, false);
+    assert.equal(reachedFoundry, 1);
+  } finally {
+    window.removeEventListener("keydown", foundryKeydown);
+  }
+  await app.close({allowUnsaved: true});
+});
+
+test("Escape leaves details open if focus is elsewhere or another dialog is above", async () => {
+  reset([mod("idle")]);
+  const app = await render();
+  row(app, "idle").querySelector(".mm-row__main").click();
+  const details = () => app.element.querySelector(".mm-details");
+  const close = details().querySelector('[data-action="close-details"]');
+  const dialog = document.createElement("dialog");
+  dialog.open = true;
+  dialog.style.zIndex = "101";
+  app.element.style.zIndex = "100";
+  const outside = document.createElement("button");
+  dialog.append(outside);
+  document.body.append(dialog);
+
+  outside.focus();
+  assert.equal(keydown(outside, "Escape").defaultPrevented, false);
+  assert.ok(details());
+  close.focus();
+  assert.equal(keydown(close, "Escape").defaultPrevented, false);
+  assert.ok(details());
+
+  dialog.style.zIndex = "99";
+  assert.equal(keydown(close, "Escape").defaultPrevented, true);
+  assert.equal(details(), null);
+  assert.equal(document.activeElement, row(app, "idle").querySelector(".mm-row__main"));
+  dialog.remove();
+  await app.close({allowUnsaved: true});
+});
+
+test("row icons distinguish unsaved edits, saved reloads, errors, warnings and required modules", async () => {
+  reset([
+    mod("normal"),
+    mod("enable"),
+    mod("disable", {active: true}),
+    mod("saved"),
+    mod("reverse-saved"),
+    mod("broken", {availability: 2, relationships: {requires: [{id: "missing-a"}, {id: "missing-b"}]}}),
+    mod("wrong-system", {relationships: {systems: [{id: "pf2e"}]}}),
+    mod("wrong-core", {incompatibleWithCoreVersion: true}),
+    mod("unverified", {availability: 2}),
+    mod("required", {active: true})
+  ], {saved: true, "reverse-saved": true});
+  game.world.relationships.requires = [{id: "required"}];
+  const app = await render();
+  const status = (id, kind) => row(app, id).querySelector(`.mm-row__status--${kind}`);
+  const assertStatus = (id, kind, expected, iconClass) => {
+    const node = status(id, kind);
+    assert.equal(node.dataset.tooltip, expected);
+    assert.equal(node.getAttribute("aria-label"), expected);
+    assert.equal(node.textContent, "");
+    if (iconClass) assert.ok(node.querySelector(`.${iconClass}`));
+  };
+
+  assert.equal(row(app, "normal").querySelector(".mm-row__status"), null);
+  assert.equal(row(app, "normal").classList.contains("is-inactive"), true);
+  assertStatus("required", "required", "Required by the world or system", "fa-lock");
+  assert.equal(row(app, "required").querySelector("input").disabled, true);
+  assertStatus("broken", "error", "Missing required dependency missing-a. (2 errors total)", "fa-triangle-exclamation");
+  assertStatus("broken", "warning", "This module is not verified for the current Foundry version.");
+  assertStatus("wrong-system", "error", "This module only supports pf2e, not the current system.", "fa-triangle-exclamation");
+  assertStatus("wrong-core", "error", "This module is not compatible with the current Foundry version.", "fa-triangle-exclamation");
+  assertStatus("unverified", "warning", "This module is not verified for the current Foundry version.");
+  assert.equal(status("unverified", "error"), null);
+  assertStatus("saved", "pending", "Saved; takes effect after reload", "fa-clock");
+  assertStatus("reverse-saved", "pending", "Saved; takes effect after reload", "fa-clock");
+
+  for (const id of ["enable", "disable", "reverse-saved"]) row(app, id).querySelector("input").click();
+  assertStatus("enable", "unsaved", "Unsaved: will enable");
+  for (const id of ["disable", "reverse-saved"]) assertStatus(id, "unsaved", "Unsaved: will disable");
+  assert.equal(status("reverse-saved", "pending"), null);
+  assert.equal(row(app, "enable").classList.contains("is-inactive"), false);
+  assert.equal(row(app, "disable").classList.contains("is-inactive"), true);
+  const group = app.element.querySelector('[data-group-id="sys:standalone"]');
+  assert.equal(group.querySelector(".mm-group__pill--modified").textContent, "4");
+  assert.equal(group.querySelector(".mm-group__pill--error").textContent, "4");
+  assert.equal(group.querySelector(".mm-group__pill--warning"), null);
+  assert.match(group.querySelector(".mm-group__toggle").getAttribute("aria-description"), /Unsaved or waiting for reload: 4/);
+  await app.close({allowUnsaved: true});
+});
+
+test("group tooltips keep cross-group information out of the heading and selection marks direct neighbors", async () => {
+  reset([
+    mod("shared", {title: "Shared Base", active: true}),
+    mod("main", {title: "Main", active: true, relationships: {requires: [{id: "shared"}]}}),
+    mod("secondary"),
+    mod("feature", {relationships: {requires: [{id: "main"}, {id: "secondary"}, {id: "shared"}]}}),
+    mod("child", {relationships: {requires: [{id: "feature"}]}}),
+    mod("descendant", {relationships: {requires: [{id: "child"}]}}),
+    mod("other", {relationships: {requires: [{id: "shared"}]}}),
+    mod("other-child", {relationships: {requires: [{id: "other"}]}}),
+    mod("library-consumer", {relationships: {requires: [{id: "shared"}]}})
+  ], {}, ["feature"]);
+  const app = await render();
+  const group = id => app.element.querySelector(`.mm-group[data-group-id="${id}"]`);
+  const head = group("eco:main").querySelector(".mm-group__head");
+  const toggle = head.querySelector(".mm-group__toggle");
+  assert.match(toggle.dataset.tooltip, /Shared libraries: Shared Base/);
+  assert.doesNotMatch(head.textContent, /Shared Base|enabled|cross-group/);
+  const ratio = head.querySelector(".mm-group__ratio");
+  assert.equal(ratio.textContent, "1/5");
+  assert.equal(ratio.dataset.tooltip, "Enabled: 1 / Total: 5");
+  assert.match(group("lib:shared").querySelector(".mm-group__toggle").dataset.tooltip, /Cross-group references: 3/);
+  assert.equal(head.querySelector(".mm-group__pill--pinned"), null);
+  toggle.click();
+  assert.equal(group("eco:main").querySelector(".mm-group__pill--pinned").textContent, "1");
+  group("eco:main").querySelector(".mm-group__toggle").click();
+
+  row(app, "feature").querySelector(".mm-row__main").click();
+  const related = className => Array.from(app.element.querySelectorAll(`.mm-row.${className}`), item => item.dataset.nodeId).sort();
+  assert.deepEqual(related("is-upstream"), ["main", "secondary"]);
+  assert.deepEqual(related("is-downstream"), ["child"]);
+  app.element.querySelector('[data-action="close-details"]').click();
+  assert.deepEqual(related("is-upstream"), []);
+  assert.deepEqual(related("is-downstream"), []);
+  await app.close({allowUnsaved: true});
+});
+
+test("canceling cascade keeps the draft clean and confirming disables active dependents", async () => {
+  reset([
+    mod("lib", {active: true}),
+    mod("feature", {active: true, relationships: {requires: [{id: "lib"}]}})
+  ]);
+  const app = await render();
+  const inputs = () => ["lib", "feature"].map(id => row(app, id).querySelector("input"));
+  inputs()[0].click();
+  await nextTurn();
+  assert.equal(confirmations.at(-1).window.title, "Disable dependent modules?");
+  assert.match(confirmations.at(-1).content.textContent, /feature/);
+  assert.deepEqual(inputs().map(input => input.checked), [true, true]);
+  assert.equal(app.hasUnsavedChanges(), false);
+
+  dialogConfirm = true;
+  inputs()[0].click();
+  await nextTurn();
+  assert.deepEqual(inputs().map(input => input.checked), [false, false]);
+  assert.equal(app.hasUnsavedChanges(), true);
+  assert.deepEqual(configured, {});
+  await app.close({allowUnsaved: true});
+});
+
+test("saving writes the world setting and keeps pending reload visible", async () => {
+  reset([mod("lib"), mod("feature")]);
+  const app = await render();
+  const input = app.element.querySelector('.mm-row[data-node-id="feature"] input[data-action="toggle-module"]');
+  input.checked = true;
+  input.dispatchEvent(new dom.window.Event("change", {bubbles: true}));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  app.element.querySelector('[data-action="save"]').click();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(configured.feature, true);
+  assert.match(app.element.querySelector(".mm-footer-status").textContent, /waiting for reload/);
+  assert.equal(app.element.querySelector(".mm-banner"), null);
+  const reload = app.element.querySelectorAll('[data-action="reload"]');
+  assert.equal(reload.length, 1);
+  assert.equal(reload[0].hidden, false);
+  assert.ok(reload[0].closest(".mm-footer"));
+  assert.ok(row(app, "feature").querySelector(".mm-row__status--pending"));
+  assert.equal(row(app, "feature").querySelector(".mm-row__status--unsaved"), null);
+  await app.close({allowUnsaved: true});
+});
+
+test("opening a second manager preserves an existing unsaved draft", async () => {
+  reset([mod("idle")]);
+  const first = await render();
+  const input = first.element.querySelector('.mm-row[data-node-id="idle"] input[data-action="toggle-module"]');
+  input.checked = true;
+  input.dispatchEvent(new dom.window.Event("change", {bubbles: true}));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const second = new ModManagerApp();
+  await second.render({force: true});
+  assert.equal(first.rendered, true);
+  assert.equal(second.rendered, false);
+  assert.match(first.element.querySelector(".mm-footer-status").textContent, /change not saved/);
+  await first.close({allowUnsaved: true});
+});
+
+test("closing with a dirty draft asks for confirmation", async () => {
+  reset([mod("idle")]);
+  const app = await render();
+  const input = app.element.querySelector('.mm-row[data-node-id="idle"] input[data-action="toggle-module"]');
+  input.checked = true;
+  input.dispatchEvent(new dom.window.Event("change", {bubbles: true}));
+  await new Promise(resolve => setTimeout(resolve, 0));
+  dialogConfirm = false;
+  await app.close();
+  assert.equal(app.rendered, true);
+  dialogConfirm = true;
+  await app.close();
+  assert.equal(app.rendered, false);
+});

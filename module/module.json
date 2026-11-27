@@ -1,0 +1,49 @@
+{
+  "id": "mod-manager",
+  "title": "Mod Manager · 模组管理器",
+  "description": "A dependency-aware module manager with a visual relationship map, search, per-user pins and safe enable/disable planning.",
+  "version": "0.2.0",
+  "compatibility": {
+    "minimum": "13",
+    "verified": "13.351",
+    "maximum": "13"
+  },
+  "authors": [
+    {
+      "name": "Mod Manager Contributors"
+    }
+  ],
+  "esmodules": [
+    "scripts/main.mjs"
+  ],
+  "styles": [
+    "styles/mod-manager.css"
+  ],
+  "languages": [
+    {
+      "lang": "en",
+      "name": "English",
+      "path": "lang/en.json"
+    },
+    {
+      "lang": "cn",
+      "name": "简体中文",
+      "path": "lang/cn.json"
+    },
+    {
+      "lang": "zh",
+      "name": "中文",
+      "path": "lang/cn.json"
+    },
+    {
+      "lang": "zh-CN",
+      "name": "简体中文（zh-CN）",
+      "path": "lang/cn.json"
+    },
+    {
+      "lang": "zh-Hans",
+      "name": "简体中文（zh-Hans）",
+      "path": "lang/cn.json"
+    }
+  ]
+}
