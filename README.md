@@ -35,7 +35,7 @@ npm test
 npm run check
 ```
 
-`npm test` 运行领域、分组、布局和 jsdom 界面测试；`npm run check` 检查本地化键、脚本语法和打包工具语法。
+`npm test` 运行领域、分组、布局和 jsdom 界面测试；`npm run check` 检查本地化键、脚本与打包工具语法以及 `types/catalog.d.ts` 与核心脚本（`tsc --noEmit`）的静态类型。
 
 界面变更通过隔离的 Foundry V13 实例验证：使用工作区根目录的 `tools/fvtt-dev.mjs` 将 `module/` 链接到隔离数据目录，使用独立世界副本和端口，不修改正在运行的用户世界。
 

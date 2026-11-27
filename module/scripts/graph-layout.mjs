@@ -1,3 +1,5 @@
+// @ts-check
+
 /**
  * Deterministic force layout for the module dependency graph.
  *
@@ -6,24 +8,47 @@
  * virtual canvas; the application maps that canvas into the visible SVG.
  */
 
+/**
+ * @typedef {import('../../types/catalog.d.ts').GraphNodeInput} GraphNodeInput
+ * @typedef {import('../../types/catalog.d.ts').GraphEdgeInput} GraphEdgeInput
+ * @typedef {import('../../types/catalog.d.ts').PositionedNode} PositionedNode
+ * @typedef {import('../../types/catalog.d.ts').GraphBounds} GraphBounds
+ * @typedef {import('../../types/catalog.d.ts').GraphLayoutOptions} GraphLayoutOptions
+ * @typedef {import('../../types/catalog.d.ts').GraphLayoutResult} GraphLayoutResult
+ * @typedef {import('../../types/catalog.d.ts').ViewportBox} ViewportBox
+ * @typedef {import('../../types/catalog.d.ts').ViewportTransform} ViewportTransform
+ * @typedef {{ id: string, title: string, width: number, height: number, x: number, y: number }} GraphLayoutItem
+ */
+
 const NODE_HEIGHT = 38;
 const NODE_PADDING_X = 46;
 const NODE_MIN_WIDTH = 108;
 const NODE_MAX_WIDTH = 196;
 const LABEL_MAX_UNITS = 13.5;
 
+/** @param {string} character */
 function isWide(character) {
   return /[\u1100-\u115f\u2e80-\u303e\u3040-\u33fe\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\uf900-\ufaff\uff00-\uff60\uffe0-\uffe6]/.test(character);
 }
 
-/** Approximate rendered width in font-size units. */
+/**
+ * Approximate rendered width in font-size units.
+ * @param {unknown} text
+ * @param {number} [fontSize]
+ * @returns {number}
+ */
 export function textWidth(text, fontSize = 12) {
   let units = 0;
   for (const character of String(text)) units += isWide(character) ? 1 : 0.58;
   return units * fontSize;
 }
 
-/** Truncate a label using display-width units rather than code units. */
+/**
+ * Truncate a label using display-width units rather than code units.
+ * @param {unknown} text
+ * @param {number} [maxUnits]
+ * @returns {string}
+ */
 export function truncateLabel(text, maxUnits = LABEL_MAX_UNITS) {
   const value = String(text ?? "");
   let units = 0;
@@ -37,13 +62,18 @@ export function truncateLabel(text, maxUnits = LABEL_MAX_UNITS) {
   return result;
 }
 
-/** Calculate a stable box size for a node. */
+/**
+ * Calculate a stable box size for a node.
+ * @param {GraphNodeInput} node
+ * @returns {{ width: number, height: number }}
+ */
 export function nodeBoxSize(node) {
   const label = truncateLabel(node.title ?? node.id);
   const width = Math.min(NODE_MAX_WIDTH, Math.max(NODE_MIN_WIDTH, Math.ceil(textWidth(label) + NODE_PADDING_X)));
   return {width, height: NODE_HEIGHT};
 }
 
+/** @param {string} value */
 function hashString(value) {
   let hash = 2166136261;
   for (let i = 0; i < value.length; i++) {
@@ -53,6 +83,10 @@ function hashString(value) {
   return hash >>> 0;
 }
 
+/**
+ * @param {number} seed
+ * @returns {() => number}
+ */
 function seededRandom(seed) {
   let state = seed >>> 0;
   return () => {
@@ -64,6 +98,10 @@ function seededRandom(seed) {
   };
 }
 
+/**
+ * @param {Array<{ id: string }>} nodes
+ * @param {GraphEdgeInput[]} edges
+ */
 function computeDepth(nodes, edges) {
   const depth = new Map(nodes.map(node => [node.id, 0]));
   const requires = edges.filter(edge => edge.kind === "requires");
@@ -83,6 +121,11 @@ function computeDepth(nodes, edges) {
   return depth;
 }
 
+/**
+ * @param {GraphLayoutItem} a
+ * @param {GraphLayoutItem} b
+ * @param {number} [padding]
+ */
 function resolveCollision(a, b, padding = 16) {
   const dx = b.x - a.x;
   const dy = b.y - a.y;
@@ -103,23 +146,31 @@ function resolveCollision(a, b, padding = 16) {
   return true;
 }
 
+/**
+ * @param {GraphLayoutItem[]} items
+ * @param {GraphEdgeInput[]} edges
+ * @returns {GraphLayoutItem[][]}
+ */
 function connectedComponents(items, edges) {
   const byId = new Map(items.map(item => [item.id, item]));
-  const adjacency = new Map(items.map(item => [item.id, new Set()]));
+  const adjacency = /** @type {Map<string, Set<string>>} */ (new Map(items.map(item => [item.id, new Set()])));
   for (const edge of edges) {
     if (!byId.has(edge.from) || !byId.has(edge.to)) continue;
-    adjacency.get(edge.from).add(edge.to);
-    adjacency.get(edge.to).add(edge.from);
+    adjacency.get(edge.from)?.add(edge.to);
+    adjacency.get(edge.to)?.add(edge.from);
   }
   const visited = new Set();
+  /** @type {GraphLayoutItem[][]} */
   const components = [];
   for (const item of items) {
     if (visited.has(item.id)) continue;
+    /** @type {GraphLayoutItem[]} */
     const members = [];
     const queue = [item.id];
     visited.add(item.id);
     while (queue.length) {
       const id = queue.shift();
+      if (id === undefined) continue;
       const member = byId.get(id);
       if (!member) continue;
       members.push(member);
@@ -134,6 +185,7 @@ function connectedComponents(items, edges) {
   return components;
 }
 
+/** @param {GraphLayoutItem[]} items */
 function normalizeComponent(items) {
   let minX = Infinity;
   let minY = Infinity;
@@ -156,6 +208,9 @@ function normalizeComponent(items) {
  * Relax one connected component in its own coordinate space.
  * The component is later packed with its peers, which keeps disconnected
  * clusters from drifting away from each other.
+ * @param {GraphLayoutItem[]} items
+ * @param {GraphEdgeInput[]} edges
+ * @param {{ iterations: number, seed: number }} options
  */
 function layoutComponent(items, edges, {iterations, seed}) {
   const byId = new Map(items.map(item => [item.id, item]));
@@ -191,7 +246,7 @@ function layoutComponent(items, edges, {iterations, seed}) {
     // injecting a large displacement into the relaxation.
     for (let i = 0; i < count; i++) {
       const a = items[i];
-      const da = displacement.get(a.id);
+      const da = /** @type {{ x: number, y: number }} */ (displacement.get(a.id));
       for (let j = i + 1; j < count; j++) {
         const b = items[j];
         let dx = b.x - a.x;
@@ -206,15 +261,22 @@ function layoutComponent(items, edges, {iterations, seed}) {
         const force = Math.min(3.2, (12000 * alpha) / distanceSquared);
         da.x -= (dx / distance) * force;
         da.y -= (dy / distance) * force;
-        const db = displacement.get(b.id);
+        const db = /** @type {{ x: number, y: number }} */ (displacement.get(b.id));
         db.x += (dx / distance) * force;
         db.y += (dy / distance) * force;
       }
     }
 
+    /**
+     * @param {GraphEdgeInput} edge
+     * @param {number} length
+     * @param {number} strength
+     * @param {boolean} [directional]
+     */
     const spring = (edge, length, strength, directional = false) => {
       const a = byId.get(edge.from);
       const b = byId.get(edge.to);
+      if (!a || !b) return;
       const dx = b.x - a.x;
       const dy = b.y - a.y;
       const distance = Math.max(1, Math.hypot(dx, dy));
@@ -223,6 +285,7 @@ function layoutComponent(items, edges, {iterations, seed}) {
       const fy = (dy / distance) * force;
       const da = displacement.get(a.id);
       const db = displacement.get(b.id);
+      if (!da || !db) return;
       da.x += fx;
       da.y += fy;
       db.x -= fx;
@@ -239,6 +302,7 @@ function layoutComponent(items, edges, {iterations, seed}) {
 
     for (const item of items) {
       const value = displacement.get(item.id);
+      if (!value) continue;
       const targetX = (depth.get(item.id) ?? 0) * 190;
       value.x += (targetX - item.x) * 0.012 * alpha;
       value.y -= item.y * 0.012 * alpha;
@@ -266,12 +330,13 @@ function layoutComponent(items, edges, {iterations, seed}) {
 /**
  * Lay out a graph.
  *
- * @param {object[]} nodes Nodes with id and title.
- * @param {object[]} edges Edges with from, to and kind.
- * @param {object} [options]
- * @returns {{positions: Map<string, object>, bounds: object, width: number, height: number}}
+ * @param {GraphNodeInput[]} nodes Nodes with id and title.
+ * @param {GraphEdgeInput[]} [edges] Edges with from, to and kind.
+ * @param {GraphLayoutOptions} [options]
+ * @returns {GraphLayoutResult}
  */
 export function layoutGraph(nodes, edges = [], {iterations = 220, seed = 7, padding = 48, aspectRatio = 1.25} = {}) {
+  /** @type {GraphLayoutItem[]} */
   const items = [...nodes]
     .sort((a, b) => String(a.id).localeCompare(String(b.id)))
     .map(node => {
@@ -305,7 +370,9 @@ export function layoutGraph(nodes, edges = [], {iterations = 220, seed = 7, padd
   const gap = 34;
   layouts.sort((a, b) => b.height - a.height || b.width - a.width);
 
+  /** @param {number} maxRowWidth */
   const pack = maxRowWidth => {
+    /** @type {Map<string, PositionedNode>} */
     const positions = new Map();
     let cursorX = 0;
     let cursorY = 0;
@@ -345,6 +412,7 @@ export function layoutGraph(nodes, edges = [], {iterations = 220, seed = 7, padd
   const widths = new Set([700, 900, 1100, 1300, 1600, 2000]);
   for (const layout of layouts) widths.add(layout.width + gap);
   widths.add(Math.max(760, Math.sqrt(Math.max(1, totalArea)) * 1.5));
+  /** @type {(ReturnType<typeof pack> & { score: number }) | null} */
   let best = null;
   for (const width of widths) {
     const packed = pack(width);
@@ -352,22 +420,26 @@ export function layoutGraph(nodes, edges = [], {iterations = 220, seed = 7, padd
     const score = Math.abs(Math.log(ratio / targetRatio));
     if (!best || score < best.score) best = {score, ...packed};
   }
+  const chosen = best ?? {score: 0, ...pack(700)};
   return {
-    positions: best.positions,
+    positions: chosen.positions,
     bounds: {
       minX: padding,
       minY: padding,
-      maxX: best.width - padding,
-      maxY: best.height - padding
+      maxX: chosen.width - padding,
+      maxY: chosen.height - padding
     },
-    width: best.width,
-    height: best.height
+    width: chosen.width,
+    height: chosen.height
   };
 }
 
 /**
  * Fit graph bounds into a viewport.
- * @returns {{scale: number, x: number, y: number}}
+ * @param {GraphBounds | null | undefined} bounds
+ * @param {ViewportBox | null | undefined} viewport
+ * @param {{ padding?: number, minScale?: number, maxScale?: number }} [options]
+ * @returns {ViewportTransform}
  */
 export function fitViewport(bounds, viewport, {padding = 28, minScale = 0.18, maxScale = 1.3} = {}) {
   if (!bounds || !viewport || viewport.width <= 0 || viewport.height <= 0) return {scale: 1, x: 0, y: 0};
@@ -382,7 +454,13 @@ export function fitViewport(bounds, viewport, {padding = 28, minScale = 0.18, ma
   return {scale, x, y};
 }
 
-/** Build a cubic edge path that starts and ends at box boundaries. */
+/**
+ * Build a cubic edge path that starts and ends at box boundaries.
+ * @param {PositionedNode} from
+ * @param {PositionedNode} to
+ * @param {GraphEdgeInput['kind']} [kind]
+ * @returns {string}
+ */
 export function edgePath(from, to, kind = "requires") {
   const dx = to.x - from.x;
   const dy = to.y - from.y;

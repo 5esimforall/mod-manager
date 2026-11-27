@@ -1,3 +1,5 @@
+// @ts-check
+
 /**
  * Pure domain logic for Mod Manager.
  *
@@ -6,8 +8,32 @@
  * lifecycle, which keeps dependency and planning rules directly testable.
  */
 
-export const MODULE_FILTERS = Object.freeze(["all", "active", "inactive", "pinned", "issues", "pending"]);
-export const GRAPH_SCOPES = Object.freeze(["all", "focus", "group", "pinned"]);
+/**
+ * @typedef {import('../../types/catalog.d.ts').ModuleFilter} ModuleFilter
+ * @typedef {import('../../types/catalog.d.ts').GraphScope} GraphScope
+ * @typedef {import('../../types/catalog.d.ts').CompatibilityRange} CompatibilityRange
+ * @typedef {import('../../types/catalog.d.ts').CompatibilityProblem} CompatibilityProblem
+ * @typedef {import('../../types/catalog.d.ts').ModuleRelation} ModuleRelation
+ * @typedef {import('../../types/catalog.d.ts').ModuleIssue} ModuleIssue
+ * @typedef {import('../../types/catalog.d.ts').MandatoryReason} MandatoryReason
+ * @typedef {import('../../types/catalog.d.ts').ModuleEntry} ModuleEntry
+ * @typedef {import('../../types/catalog.d.ts').CatalogEdge} CatalogEdge
+ * @typedef {import('../../types/catalog.d.ts').GroupItem} GroupItem
+ * @typedef {import('../../types/catalog.d.ts').ModuleGroup} ModuleGroup
+ * @typedef {import('../../types/catalog.d.ts').ModuleCatalog} ModuleCatalog
+ * @typedef {import('../../types/catalog.d.ts').DraftState} DraftState
+ * @typedef {import('../../types/catalog.d.ts').DraftReportEntry} DraftReportEntry
+ * @typedef {import('../../types/catalog.d.ts').ToggleChange} ToggleChange
+ * @typedef {import('../../types/catalog.d.ts').TogglePlan} TogglePlan
+ * @typedef {import('../../types/catalog.d.ts').ProjectedGroupItem} ProjectedGroupItem
+ * @typedef {import('../../types/catalog.d.ts').ProjectedModuleGroup} ProjectedModuleGroup
+ * @typedef {import('../../types/catalog.d.ts').ModuleCounts} ModuleCounts
+ * @typedef {import('../../types/catalog.d.ts').GraphViewNode} GraphViewNode
+ * @typedef {import('../../types/catalog.d.ts').GraphViewResult} GraphViewResult
+ */
+
+export const MODULE_FILTERS = /** @type {readonly ModuleFilter[]} */ (Object.freeze(["all", "active", "inactive", "pinned", "issues", "pending"]));
+export const GRAPH_SCOPES = /** @type {readonly GraphScope[]} */ (Object.freeze(["all", "focus", "group", "pinned"]));
 
 const AVAILABILITY = Object.freeze({
   UNKNOWN: 0,
@@ -22,7 +48,11 @@ const AVAILABILITY = Object.freeze({
   REQUIRES_CORE_UPGRADE_UNSTABLE: 9
 });
 
-/** Return an iterable value as an array without copying plain arrays twice. */
+/**
+ * Return an iterable value as an array without copying plain arrays twice.
+ * @param {any} value
+ * @returns {any[]}
+ */
 export function toArray(value) {
   if (value == null) return [];
   if (Array.isArray(value)) return value;
@@ -31,7 +61,11 @@ export function toArray(value) {
   return [];
 }
 
-/** Normalize user-facing text for search. */
+/**
+ * Normalize user-facing text for search.
+ * @param {unknown} value
+ * @returns {string}
+ */
 export function normalizeText(value) {
   return String(value ?? "")
     .normalize("NFD")
@@ -41,7 +75,11 @@ export function normalizeText(value) {
     .trim();
 }
 
-/** Strip HTML to readable text without requiring a DOM. */
+/**
+ * Strip HTML to readable text without requiring a DOM.
+ * @param {unknown} value
+ * @returns {string}
+ */
 export function htmlToText(value) {
   return String(value ?? "")
     .replace(/<style[\s\S]*?<\/style>/gi, " ")
@@ -57,7 +95,11 @@ export function htmlToText(value) {
     .trim();
 }
 
-/** Return a locale usable by Intl, falling back to English for module-scoped keys. */
+/**
+ * Return a locale usable by Intl, falling back to English for module-scoped keys.
+ * @param {string} [locale]
+ * @returns {string}
+ */
 export function safeLocale(locale) {
   try {
     Intl.getCanonicalLocales(String(locale || "en"));
@@ -67,7 +109,12 @@ export function safeLocale(locale) {
   }
 }
 
-/** Compare dotted package versions, treating a trailing numeric part as newest. */
+/**
+ * Compare dotted package versions, treating a trailing numeric part as newest.
+ * @param {unknown} left
+ * @param {unknown} right
+ * @returns {number}
+ */
 export function compareVersions(left, right) {
   // Match Foundry's isNewerVersion semantics so wildcard ranges such as
   // "5.2.x" and numeric version segments behave exactly like core.
@@ -89,12 +136,21 @@ export function compareVersions(left, right) {
   return 0;
 }
 
-/** True when the first version is newer than the second. */
+/**
+ * True when the first version is newer than the second.
+ * @param {unknown} left
+ * @param {unknown} right
+ * @returns {boolean}
+ */
 export function isNewerVersion(left, right) {
   return compareVersions(left, right) > 0;
 }
 
-/** Describe a dependency compatibility range in a UI-friendly shape. */
+/**
+ * Describe a dependency compatibility range in a UI-friendly shape.
+ * @param {{ minimum?: string | null, maximum?: string | null, verified?: string | null } | null | undefined} compatibility
+ * @returns {CompatibilityRange | null}
+ */
 export function compatibilityRange(compatibility) {
   const minimum = compatibility?.minimum ?? null;
   const maximum = compatibility?.maximum ?? null;
@@ -103,7 +159,12 @@ export function compatibilityRange(compatibility) {
   return {minimum, maximum, verified};
 }
 
-/** Return a version problem for a declared compatibility range, if any. */
+/**
+ * Return a version problem for a declared compatibility range, if any.
+ * @param {{ minimum?: string | null, maximum?: string | null } | null | undefined} compatibility
+ * @param {string | null | undefined} actualVersion
+ * @returns {CompatibilityProblem | null}
+ */
 export function compatibilityProblem(compatibility, actualVersion) {
   if (!compatibility) return null;
   const {minimum, maximum} = compatibility;
@@ -112,36 +173,57 @@ export function compatibilityProblem(compatibility, actualVersion) {
   return null;
 }
 
-/** Read a state value from a Map or plain object draft. */
+/**
+ * Read a state value from a Map or plain object draft.
+ * @param {DraftState | null | undefined} state
+ * @param {string} id
+ * @returns {boolean}
+ */
 export function getState(state, id) {
   if (state instanceof Map) return state.get(id) === true;
   return Boolean(state?.[id]);
 }
 
-/** Create a mutable draft copied from the saved module configuration. */
+/**
+ * Create a mutable draft copied from the saved module configuration.
+ * @param {ModuleCatalog} catalog
+ * @returns {Map<string, boolean>}
+ */
 export function createDraft(catalog) {
-  return new Map(catalog.entries.keys().map(id => [id, catalog.entries.get(id).configured]));
+  return new Map([...catalog.entries].map(([id, entry]) => [id, entry.configured]));
 }
 
-/** Return the configured state as a plain object, preserving unknown installed entries. */
+/**
+ * Return the configured state as a plain object, preserving unknown installed entries.
+ * @param {ModuleCatalog} catalog
+ * @param {DraftState} draft
+ * @param {Record<string, boolean>} [original]
+ * @returns {Record<string, boolean>}
+ */
 export function toConfiguration(catalog, draft, original = {}) {
   const configuration = {...original};
   for (const [id] of catalog.entries) configuration[id] = getState(draft, id);
   return configuration;
 }
 
-/** Return ids whose draft state differs from the saved configuration. */
+/**
+ * Return ids whose draft state differs from the saved configuration.
+ * @param {ModuleCatalog} catalog
+ * @param {DraftState} draft
+ * @returns {string[]}
+ */
 export function diffDraft(catalog, draft) {
-  return [...catalog.entries.keys()].filter(id => getState(draft, id) !== catalog.entries.get(id).configured);
+  return [...catalog.entries.keys()].filter(id => getState(draft, id) !== catalog.entries.get(id)?.configured);
 }
 
-function relationshipType(relation) {
-  return relation?.type ?? "module";
-}
-
+/**
+ * @param {any} relation
+ * @param {string} [defaultType]
+ * @returns {ModuleRelation | null}
+ */
 function readRelation(relation, defaultType = "module") {
   if (relation == null) return null;
-  if (typeof relation === "string") return {id: relation, type: defaultType, compatibility: null};
+  if (typeof relation === "string") return {id: relation, type: defaultType, compatibility: null, manifest: null, reason: null};
   const id = relation.id;
   if (!id) return null;
   return {
@@ -153,13 +235,22 @@ function readRelation(relation, defaultType = "module") {
   };
 }
 
+/**
+ * @param {any} value
+ * @param {{ systemsOnly?: boolean }} [options]
+ * @returns {ModuleRelation[]}
+ */
 function readRelations(value, {systemsOnly = false} = {}) {
   return toArray(value)
     .map(relation => readRelation(relation, systemsOnly ? "system" : "module"))
-    .filter(Boolean)
+    .filter(/** @returns {relation is ModuleRelation} */ relation => Boolean(relation))
     .filter(relation => systemsOnly ? relation.type === "system" : relation.type === "module");
 }
 
+/**
+ * @param {any} value
+ * @returns {string[]}
+ */
 function readAuthors(value) {
   return toArray(value)
     .map(author => typeof author === "string" ? author : author?.name)
@@ -167,6 +258,10 @@ function readAuthors(value) {
     .map(String);
 }
 
+/**
+ * @param {any} value
+ * @returns {string[]}
+ */
 function readTags(value) {
   return toArray(value).filter(tag => typeof tag === "string");
 }
@@ -174,17 +269,22 @@ function readTags(value) {
 /**
  * Build the immutable catalog used by the UI.
  *
- * @param {object} input
- * @param {Iterable<object>} input.modules Installed Foundry modules.
- * @param {object|null} input.system Current game system.
- * @param {object|null} input.world Current world.
- * @param {object|Map} input.configured Saved core.moduleConfiguration setting.
- * @param {string} [input.locale] Locale used for alphabetical sorting.
+ * @param {{
+ *   modules?: Iterable<any>,
+ *   system?: any,
+ *   world?: any,
+ *   configured?: Record<string, boolean> | Map<string, boolean>,
+ *   locale?: string
+ * }} [input]
+ * @returns {ModuleCatalog}
  */
 export function buildCatalog({modules = [], system = null, world = null, configured = {}, locale = "en"} = {}) {
   locale = safeLocale(locale);
+  /** @type {Record<string, boolean>} */
   const configuredObject = configured instanceof Map ? Object.fromEntries(configured) : (configured ?? {});
+  /** @type {Map<string, ModuleEntry>} */
   const entries = new Map();
+  /** @type {Map<string, string[]>} */
   const missingRequirements = new Map();
 
   for (const module of toArray(modules)) {
@@ -279,7 +379,12 @@ export function buildCatalog({modules = [], system = null, world = null, configu
 
   // Mandatory modules are required by the world or system. Their dependency
   // closure is equally protected, because disabling it would break the world.
+  /** @type {Map<string, MandatoryReason>} */
   const mandatory = new Map();
+  /**
+   * @param {string} id
+   * @param {MandatoryReason} reason
+   */
   const addMandatory = (id, reason) => {
     if (!entries.has(id) || mandatory.has(id)) return;
     mandatory.set(id, reason);
@@ -289,6 +394,7 @@ export function buildCatalog({modules = [], system = null, world = null, configu
   const mandatoryQueue = [...mandatory.keys()];
   while (mandatoryQueue.length) {
     const id = mandatoryQueue.shift();
+    if (id === undefined) continue;
     const entry = entries.get(id);
     if (!entry) continue;
     for (const relation of entry.requires) {
@@ -299,27 +405,33 @@ export function buildCatalog({modules = [], system = null, world = null, configu
   }
   for (const [id, reason] of mandatory) {
     const entry = entries.get(id);
+    if (!entry) continue;
     entry.mandatory = true;
     entry.mandatoryReason = reason;
   }
 
   // Dependency edges and reverse index.
+  /** @type {CatalogEdge[]} */
   const edges = [];
   const edgeKeys = new Set();
-  const dependents = new Map([...entries.keys()].map(id => [id, new Set()]));
-  const neighbors = new Map([...entries.keys()].map(id => [id, new Set()]));
+  const dependents = /** @type {Map<string, Set<string>>} */ (new Map([...entries.keys()].map(id => [id, new Set()])));
+  const neighbors = /** @type {Map<string, Set<string>>} */ (new Map([...entries.keys()].map(id => [id, new Set()])));
+  /**
+   * @param {CatalogEdge} edge
+   * @param {string} [key]
+   */
   const pushEdge = (edge, key = `${edge.kind}:${edge.from}:${edge.to}`) => {
     if (edgeKeys.has(key)) return;
     edgeKeys.add(key);
     edges.push(edge);
-    if (entries.has(edge.from)) neighbors.get(edge.from).add(edge.to);
-    if (entries.has(edge.to)) neighbors.get(edge.to).add(edge.from);
+    neighbors.get(edge.from)?.add(edge.to);
+    neighbors.get(edge.to)?.add(edge.from);
   };
 
   for (const entry of entries.values()) {
     for (const relation of entry.requires) {
       pushEdge({from: entry.id, to: relation.id, kind: "requires", missing: !relation.installed});
-      if (relation.installed) dependents.get(relation.id).add(entry.id);
+      if (relation.installed) dependents.get(relation.id)?.add(entry.id);
     }
     for (const relation of entry.recommends) {
       pushEdge({from: entry.id, to: relation.id, kind: "recommends", missing: !relation.installed});
@@ -327,21 +439,25 @@ export function buildCatalog({modules = [], system = null, world = null, configu
   }
 
   // Conflicts are undirected and deduplicated across declarations.
-  const conflictNeighbors = new Map([...entries.keys()].map(id => [id, new Set()]));
+  const conflictNeighbors = /** @type {Map<string, Set<string>>} */ (new Map([...entries.keys()].map(id => [id, new Set()])));
   for (const entry of entries.values()) {
     for (const relation of entry.conflicts) {
       if (!entries.has(relation.id) || relation.id === entry.id) continue;
-      conflictNeighbors.get(entry.id).add(relation.id);
-      conflictNeighbors.get(relation.id).add(entry.id);
+      conflictNeighbors.get(entry.id)?.add(relation.id);
+      conflictNeighbors.get(relation.id)?.add(entry.id);
       const [from, to] = [entry.id, relation.id].sort();
       pushEdge({from, to, kind: "conflicts", missing: false}, `conflicts:${from}:${to}`);
     }
   }
 
   // Cycle detection over required dependency edges.
+  /** @type {Set<string>} */
   const cycleNodes = new Set();
+  /** @type {Map<string, number>} */
   const colors = new Map();
+  /** @type {string[]} */
   const stack = [];
+  /** @param {string} id */
   const visit = id => {
     const color = colors.get(id) ?? 0;
     if (color === 2) return;
@@ -359,17 +475,23 @@ export function buildCatalog({modules = [], system = null, world = null, configu
     colors.set(id, 2);
   };
   for (const id of entries.keys()) if (!colors.has(id)) visit(id);
-  for (const id of cycleNodes) entries.get(id).cycle = true;
+  for (const id of cycleNodes) {
+    const entry = entries.get(id);
+    if (entry) entry.cycle = true;
+  }
 
   // Degree is used for layout and for hiding relation-less modules.
   for (const edge of edges) {
-    if (entries.has(edge.from)) entries.get(edge.from).degree++;
-    if (entries.has(edge.to)) entries.get(edge.to).degree++;
+    const fromEntry = entries.get(edge.from);
+    if (fromEntry) fromEntry.degree++;
+    const toEntry = entries.get(edge.to);
+    if (toEntry) toEntry.degree++;
   }
 
   // Static issues do not depend on the draft. Conflict and inactive-dependency
   // issues are evaluated against the current draft in evaluateDraft().
   for (const entry of entries.values()) {
+    /** @type {ModuleIssue[]} */
     const issues = [];
     if (!entry.systemSupported) {
       issues.push({
@@ -474,20 +596,34 @@ export function buildCatalog({modules = [], system = null, world = null, configu
  * installed requirements of their own and sit underneath multiple independent
  * feature stacks. Separating them out prevents unrelated ecosystems from
  * collapsing into one mega-group while keeping self-contained suites intact.
+ *
+ * @param {Map<string, ModuleEntry>} entries
+ * @param {Map<string, Set<string>>} dependents
+ * @param {string} locale
+ * @returns {{ groups: ModuleGroup[], moduleGroupId: Map<string, string> }}
  */
 function buildDependencyGroups(entries, dependents, locale) {
+  /**
+   * @param {string} a
+   * @param {string} b
+   * @returns {number}
+   */
   const compareTitles = (a, b) =>
-    entries.get(a).title.localeCompare(entries.get(b).title, locale) || a.localeCompare(b);
+    (entries.get(a)?.title ?? a).localeCompare(entries.get(b)?.title ?? b, locale) || a.localeCompare(b);
 
+  /** @type {Map<string, string[]>} */
   const installedReqs = new Map();
+  /** @type {Map<string, string[]>} */
   const directDeps = new Map();
   for (const [id, entry] of entries) {
+    /** @type {Set<string>} */
     const reqSet = new Set();
     for (const relation of entry.requires) {
       if (relation.id !== id && entries.has(relation.id)) reqSet.add(relation.id);
     }
     installedReqs.set(id, [...reqSet]);
 
+    /** @type {Set<string>} */
     const depSet = new Set();
     for (const depId of dependents.get(id) ?? []) {
       if (depId !== id && entries.has(depId)) depSet.add(depId);
@@ -495,13 +631,14 @@ function buildDependencyGroups(entries, dependents, locale) {
     directDeps.set(id, [...depSet]);
   }
 
+  /** @type {Set<string>} */
   const sharedLibraryIds = new Set();
   for (const id of entries.keys()) {
-    if (installedReqs.get(id).length > 0) continue;
-    const deps = directDeps.get(id);
+    if ((installedReqs.get(id)?.length ?? 0) > 0) continue;
+    const deps = directDeps.get(id) ?? [];
     let subHubCount = 0;
     for (const depId of deps) {
-      if (directDeps.get(depId).length > 0) subHubCount++;
+      if ((directDeps.get(depId)?.length ?? 0) > 0) subHubCount++;
     }
     if (subHubCount >= 2 || (subHubCount >= 1 && deps.length >= 5)) {
       sharedLibraryIds.add(id);
@@ -510,24 +647,28 @@ function buildDependencyGroups(entries, dependents, locale) {
 
   // Weakly connected components over non-shared modules using installed requires edges.
   const nonShared = [...entries.keys()].filter(id => !sharedLibraryIds.has(id)).sort(compareTitles);
-  const nonSharedAdj = new Map(nonShared.map(id => [id, new Set()]));
+  const nonSharedAdj = /** @type {Map<string, Set<string>>} */ (new Map(nonShared.map(id => [id, new Set()])));
   for (const id of nonShared) {
-    for (const reqId of installedReqs.get(id)) {
+    for (const reqId of installedReqs.get(id) ?? []) {
       if (sharedLibraryIds.has(reqId)) continue;
-      nonSharedAdj.get(id).add(reqId);
-      nonSharedAdj.get(reqId).add(id);
+      nonSharedAdj.get(id)?.add(reqId);
+      nonSharedAdj.get(reqId)?.add(id);
     }
   }
 
+  /** @type {Set<string>} */
   const visited = new Set();
+  /** @type {string[][]} */
   const components = [];
   for (const startId of nonShared) {
     if (visited.has(startId)) continue;
     visited.add(startId);
+    /** @type {string[]} */
     const members = [];
     const queue = [startId];
     while (queue.length) {
       const current = queue.shift();
+      if (current === undefined) continue;
       members.push(current);
       for (const next of nonSharedAdj.get(current) ?? []) {
         if (visited.has(next)) continue;
@@ -538,8 +679,10 @@ function buildDependencyGroups(entries, dependents, locale) {
     components.push(members);
   }
 
+  /** @type {ModuleGroup[]} */
   const ecosystemGroups = [];
-  const libraryConsumers = new Map([...sharedLibraryIds].map(id => [id, []]));
+  const libraryConsumers = /** @type {Map<string, string[]>} */ (new Map([...sharedLibraryIds].map(id => [id, []])));
+  /** @type {string[]} */
   const standaloneIds = [];
 
   for (const members of components) {
@@ -548,16 +691,18 @@ function buildDependencyGroups(entries, dependents, locale) {
       continue;
     }
     const id = members[0];
-    const sharedReqs = installedReqs.get(id).filter(reqId => sharedLibraryIds.has(reqId));
+    const sharedReqs = (installedReqs.get(id) ?? []).filter(reqId => sharedLibraryIds.has(reqId));
     if (sharedReqs.length) {
-      sharedReqs.sort((a, b) => directDeps.get(a).length - directDeps.get(b).length || compareTitles(a, b));
-      libraryConsumers.get(sharedReqs[0]).push(id);
+      sharedReqs.sort((a, b) => (directDeps.get(a)?.length ?? 0) - (directDeps.get(b)?.length ?? 0) || compareTitles(a, b));
+      libraryConsumers.get(sharedReqs[0])?.push(id);
     } else {
       standaloneIds.push(id);
     }
   }
 
+  /** @type {ModuleGroup[]} */
   const libraryGroups = [];
+  /** @type {string[]} */
   const unmatchedSharedLibs = [];
   for (const libId of [...sharedLibraryIds].sort(compareTitles)) {
     const consumers = libraryConsumers.get(libId) ?? [];
@@ -567,7 +712,8 @@ function buildDependencyGroups(entries, dependents, locale) {
     }
     consumers.sort(compareTitles);
     const memberIds = new Set([libId, ...consumers]);
-    const externalDependentCount = Math.max(0, directDeps.get(libId).length - consumers.length);
+    const externalDependentCount = Math.max(0, (directDeps.get(libId)?.length ?? 0) - consumers.length);
+    /** @type {GroupItem[]} */
     const items = [
       {
         id: libId,
@@ -582,16 +728,16 @@ function buildDependencyGroups(entries, dependents, locale) {
         depth: 1,
         parentId: libId,
         extraInGroupReqs: [],
-        externalReqs: installedReqs.get(consumerId)
+        externalReqs: (installedReqs.get(consumerId) ?? [])
           .filter(reqId => reqId !== libId)
-          .sort((a, b) => directDeps.get(b).length - directDeps.get(a).length || compareTitles(a, b)),
+          .sort((a, b) => (directDeps.get(b)?.length ?? 0) - (directDeps.get(a)?.length ?? 0) || compareTitles(a, b)),
         externalDepCount: 0
       }))
     ];
     libraryGroups.push({
       id: `lib:${libId}`,
       kind: "library",
-      title: entries.get(libId).title,
+      title: entries.get(libId)?.title ?? libId,
       anchorIds: [libId],
       memberIds,
       items,
@@ -602,19 +748,20 @@ function buildDependencyGroups(entries, dependents, locale) {
 
   ecosystemGroups.sort((a, b) =>
     b.items.length - a.items.length
-    || a.title.localeCompare(b.title, locale)
+    || (a.title ?? "").localeCompare(b.title ?? "", locale)
     || a.id.localeCompare(b.id)
   );
   libraryGroups.sort((a, b) =>
     (b.items.length + b.externalDependentCount) - (a.items.length + a.externalDependentCount)
-    || a.title.localeCompare(b.title, locale)
+    || (a.title ?? "").localeCompare(b.title ?? "", locale)
     || a.id.localeCompare(b.id)
   );
 
+  /** @type {ModuleGroup[]} */
   const groups = [...ecosystemGroups, ...libraryGroups];
 
   if (unmatchedSharedLibs.length) {
-    unmatchedSharedLibs.sort((a, b) => directDeps.get(b).length - directDeps.get(a).length || compareTitles(a, b));
+    unmatchedSharedLibs.sort((a, b) => (directDeps.get(b)?.length ?? 0) - (directDeps.get(a)?.length ?? 0) || compareTitles(a, b));
     groups.push({
       id: "sys:libraries",
       kind: "libraries",
@@ -627,7 +774,7 @@ function buildDependencyGroups(entries, dependents, locale) {
         parentId: null,
         extraInGroupReqs: [],
         externalReqs: [],
-        externalDepCount: directDeps.get(id).length
+        externalDepCount: directDeps.get(id)?.length ?? 0
       })),
       externalDeps: [],
       externalDependentCount: 0
@@ -655,6 +802,7 @@ function buildDependencyGroups(entries, dependents, locale) {
     });
   }
 
+  /** @type {Map<string, string>} */
   const moduleGroupId = new Map();
   for (const group of groups) {
     for (const item of group.items) moduleGroupId.set(item.id, group.id);
@@ -662,53 +810,68 @@ function buildDependencyGroups(entries, dependents, locale) {
   return {groups, moduleGroupId};
 }
 
+/**
+ * @param {string[]} members
+ * @param {Map<string, ModuleEntry>} entries
+ * @param {Map<string, string[]>} installedReqs
+ * @param {Map<string, string[]>} directDeps
+ * @param {string} locale
+ * @param {(a: string, b: string) => number} compareTitles
+ * @returns {ModuleGroup}
+ */
 function buildEcosystemGroup(members, entries, installedReqs, directDeps, locale, compareTitles) {
   const memberSet = new Set(members);
+  /** @type {Map<string, string[]>} */
   const inReqs = new Map();
+  /** @type {Map<string, string[]>} */
   const inDirectDeps = new Map();
   for (const id of members) {
-    inReqs.set(id, installedReqs.get(id).filter(reqId => memberSet.has(reqId)));
-    inDirectDeps.set(id, directDeps.get(id).filter(depId => memberSet.has(depId)));
+    inReqs.set(id, (installedReqs.get(id) ?? []).filter(reqId => memberSet.has(reqId)));
+    inDirectDeps.set(id, (directDeps.get(id) ?? []).filter(depId => memberSet.has(depId)));
   }
 
+  /** @type {Map<string, number>} */
   const inTransDeps = new Map();
   for (const id of members) {
     const seen = new Set([id]);
-    const queue = [...inDirectDeps.get(id)];
+    const queue = [...(inDirectDeps.get(id) ?? [])];
     while (queue.length) {
       const depId = queue.shift();
-      if (seen.has(depId)) continue;
+      if (depId === undefined || seen.has(depId)) continue;
       seen.add(depId);
       for (const next of inDirectDeps.get(depId) ?? []) queue.push(next);
     }
     inTransDeps.set(id, seen.size - 1);
   }
 
+  /** @type {Map<string, Set<string>>} */
   const inReqReach = new Map();
   for (const id of members) {
+    /** @type {Set<string>} */
     const seen = new Set();
-    const queue = [...inReqs.get(id)];
+    const queue = [...(inReqs.get(id) ?? [])];
     while (queue.length) {
       const reqId = queue.shift();
-      if (seen.has(reqId)) continue;
+      if (reqId === undefined || seen.has(reqId)) continue;
       seen.add(reqId);
       for (const next of inReqs.get(reqId) ?? []) queue.push(next);
     }
     inReqReach.set(id, seen);
   }
 
+  /** @type {Map<string, string | null>} */
   const primaryParent = new Map();
   for (const id of members) {
-    const reqs = inReqs.get(id);
+    const reqs = inReqs.get(id) ?? [];
     if (!reqs.length) {
       primaryParent.set(id, null);
       continue;
     }
     // Transitive reduction: drop r if another req r2 strictly reaches r (so C -> B -> A prefers B).
-    const reduced = reqs.filter(r => !reqs.some(r2 => r2 !== r && inReqReach.get(r2).has(r) && !inReqReach.get(r).has(r2)));
+    const reduced = reqs.filter(r => !reqs.some(r2 => r2 !== r && inReqReach.get(r2)?.has(r) && !inReqReach.get(r)?.has(r2)));
     const candidates = reduced.length ? reduced : [...reqs];
     candidates.sort((a, b) =>
-      (inReqs.get(b).length > 0 ? 1 : 0) - (inReqs.get(a).length > 0 ? 1 : 0)
+      ((inReqs.get(b)?.length ?? 0) > 0 ? 1 : 0) - ((inReqs.get(a)?.length ?? 0) > 0 ? 1 : 0)
       || (inTransDeps.get(b) ?? 0) - (inTransDeps.get(a) ?? 0)
       || compareTitles(a, b)
     );
@@ -716,15 +879,20 @@ function buildEcosystemGroup(members, entries, installedReqs, directDeps, locale
   }
 
   // Break any parent-pointer cycle deterministically so tree traversal terminates.
+  /** @type {Set<string>} */
   const verifiedTree = new Set();
   for (const startId of [...members].sort(compareTitles)) {
     if (verifiedTree.has(startId)) continue;
+    /** @type {string[]} */
     const path = [];
+    /** @type {Map<string, number>} */
     const indexById = new Map();
+    /** @type {string | null | undefined} */
     let cursor = startId;
     while (cursor && !verifiedTree.has(cursor)) {
-      if (indexById.has(cursor)) {
-        const cycle = path.slice(indexById.get(cursor));
+      const cycleStart = indexById.get(cursor);
+      if (cycleStart !== undefined) {
+        const cycle = path.slice(cycleStart);
         cycle.sort((a, b) => (inTransDeps.get(b) ?? 0) - (inTransDeps.get(a) ?? 0) || compareTitles(a, b));
         primaryParent.set(cycle[0], null);
         break;
@@ -736,32 +904,40 @@ function buildEcosystemGroup(members, entries, installedReqs, directDeps, locale
     for (const nodeId of path) verifiedTree.add(nodeId);
   }
 
-  const childrenMap = new Map(members.map(id => [id, []]));
+  const childrenMap = /** @type {Map<string, string[]>} */ (new Map(members.map(id => [id, []])));
+  /** @type {string[]} */
   const roots = [];
   for (const id of members) {
     const parentId = primaryParent.get(id);
-    if (parentId && childrenMap.has(parentId)) childrenMap.get(parentId).push(id);
+    if (parentId && childrenMap.has(parentId)) childrenMap.get(parentId)?.push(id);
     else roots.push(id);
   }
 
   roots.sort((a, b) =>
     (inTransDeps.get(b) ?? 0) - (inTransDeps.get(a) ?? 0)
-    || directDeps.get(b).length - directDeps.get(a).length
+    || (directDeps.get(b)?.length ?? 0) - (directDeps.get(a)?.length ?? 0)
     || compareTitles(a, b)
   );
   for (const list of childrenMap.values()) {
     list.sort((a, b) => (inTransDeps.get(b) ?? 0) - (inTransDeps.get(a) ?? 0) || compareTitles(a, b));
   }
 
+  /** @type {Set<string>} */
   const externalDepSet = new Set();
+  /** @type {GroupItem[]} */
   const items = [];
+  /**
+   * @param {string} id
+   * @param {number} depth
+   * @param {string | null} parentId
+   */
   const visit = (id, depth, parentId) => {
-    const extraInGroupReqs = inReqs.get(id).filter(reqId => reqId !== parentId).sort(compareTitles);
-    const externalReqs = installedReqs.get(id)
+    const extraInGroupReqs = (inReqs.get(id) ?? []).filter(reqId => reqId !== parentId).sort(compareTitles);
+    const externalReqs = (installedReqs.get(id) ?? [])
       .filter(reqId => !memberSet.has(reqId))
-      .sort((a, b) => directDeps.get(b).length - directDeps.get(a).length || compareTitles(a, b));
+      .sort((a, b) => (directDeps.get(b)?.length ?? 0) - (directDeps.get(a)?.length ?? 0) || compareTitles(a, b));
     for (const reqId of externalReqs) externalDepSet.add(reqId);
-    const externalDepCount = directDeps.get(id).filter(depId => !memberSet.has(depId)).length;
+    const externalDepCount = (directDeps.get(id) ?? []).filter(depId => !memberSet.has(depId)).length;
     items.push({id, depth, parentId, extraInGroupReqs, externalReqs, externalDepCount});
     for (const childId of childrenMap.get(id) ?? []) visit(childId, depth + 1, id);
   };
@@ -769,8 +945,8 @@ function buildEcosystemGroup(members, entries, installedReqs, directDeps, locale
 
   const majorRoots = roots.filter(id => (inTransDeps.get(id) ?? 0) >= 2);
   const anchorIds = (majorRoots.length ? majorRoots : [roots[0]]).slice(0, 2);
-  const title = anchorIds.map(id => entries.get(id).title).join(" · ");
-  const externalDeps = [...externalDepSet].sort((a, b) => directDeps.get(b).length - directDeps.get(a).length || compareTitles(a, b));
+  const title = anchorIds.map(id => entries.get(id)?.title ?? id).join(" · ");
+  const externalDeps = [...externalDepSet].sort((a, b) => (directDeps.get(b)?.length ?? 0) - (directDeps.get(a)?.length ?? 0) || compareTitles(a, b));
 
   return {
     id: `eco:${anchorIds[0]}`,
@@ -784,6 +960,10 @@ function buildEcosystemGroup(members, entries, installedReqs, directDeps, locale
   };
 }
 
+/**
+ * @param {ModuleIssue[]} issues
+ * @param {ModuleIssue} issue
+ */
 function addIssue(issues, issue) {
   const key = `${issue.code}:${issue.params?.id ?? ""}:${issue.params?.title ?? ""}:`;
   if (!issues.some(existing => `${existing.code}:${existing.params?.id ?? ""}:${existing.params?.title ?? ""}:` === key)) {
@@ -794,10 +974,15 @@ function addIssue(issues, issue) {
 /**
  * Evaluate issues that depend on the current draft, and return a per-module
  * report used by counts, filters, list rows, graph nodes and validation.
+ * @param {ModuleCatalog} catalog
+ * @param {DraftState} draft
+ * @returns {Map<string, DraftReportEntry>}
  */
 export function evaluateDraft(catalog, draft) {
+  /** @type {Map<string, DraftReportEntry>} */
   const report = new Map();
   for (const entry of catalog.entries.values()) {
+    /** @type {ModuleIssue[]} */
     const issues = [...entry.baseIssues];
     const active = getState(draft, entry.id);
     if (active) {
@@ -839,26 +1024,42 @@ export function evaluateDraft(catalog, draft) {
   return report;
 }
 
-/** Convert a query to normalized search tokens. */
+/**
+ * Convert a query to normalized search tokens.
+ * @param {unknown} query
+ * @returns {string[]}
+ */
 export function queryTokens(query) {
   const normalized = normalizeText(query);
   return normalized ? normalized.split(" ").filter(Boolean) : [];
 }
 
-/** True when all search tokens appear in the entry's searchable text. */
+/**
+ * True when all search tokens appear in the entry's searchable text.
+ * @param {ModuleEntry} entry
+ * @param {string[]} tokens
+ * @returns {boolean}
+ */
 export function matchesQuery(entry, tokens) {
   return tokens.every(token => entry.searchText.includes(token));
 }
 
-/** True when the entry belongs to the given filter scope. */
+/**
+ * True when the entry belongs to the given filter scope.
+ * @param {ModuleEntry} entry
+ * @param {ModuleFilter | string} filter
+ * @param {Set<string>} [pins]
+ * @param {{ active?: boolean, hasIssues?: boolean, pending?: boolean } | null} [info]
+ * @returns {boolean}
+ */
 export function matchesFilter(entry, filter, pins = new Set(), info = null) {
   const active = info?.active ?? entry.configured;
   switch (filter) {
     case "active": return active;
     case "inactive": return !active;
     case "pinned": return pins.has(entry.id);
-    case "issues": return info ? info.hasIssues : entry.hasIssues;
-    case "pending": return info ? info.pending : entry.configured !== entry.active;
+    case "issues": return info ? Boolean(info.hasIssues) : entry.hasIssues;
+    case "pending": return info ? Boolean(info.pending) : entry.configured !== entry.active;
     case "all":
     default:
       return true;
@@ -867,11 +1068,20 @@ export function matchesFilter(entry, filter, pins = new Set(), info = null) {
 
 /**
  * Select modules for the list and for graph matching.
- * @returns {{matched: object[], matchedIds: Set<string>}}
+ * @param {ModuleCatalog} catalog
+ * @param {{
+ *   query?: string,
+ *   filter?: ModuleFilter | string,
+ *   pins?: Set<string>,
+ *   draft?: DraftState | null,
+ *   report?: Map<string, DraftReportEntry> | null
+ * }} [options]
+ * @returns {{ matched: ModuleEntry[], matchedIds: Set<string> }}
  */
 export function selectModules(catalog, {query = "", filter = "all", pins = new Set(), draft = null, report = null} = {}) {
   const tokens = queryTokens(query);
   const draftReport = report ?? (draft ? evaluateDraft(catalog, draft) : null);
+  /** @type {ModuleEntry[]} */
   const matched = [];
   for (const entry of catalog.entries.values()) {
     if (!matchesQuery(entry, tokens)) continue;
@@ -896,23 +1106,48 @@ export function selectModules(catalog, {query = "", filter = "all", pins = new S
  * Project a DFS-ordered list onto its displayed forest. A missing parent
  * creates a new root; preserve the relative order of roots and siblings, but
  * keep each displayed subtree together even when filtering cuts a branch.
+ *
+ * @param {GroupItem[]} items
+ * @returns {Array<GroupItem & {
+ *   displayParentId: string | null,
+ *   isLastSibling: boolean,
+ *   hasDisplayedChildren: boolean,
+ *   effectiveDepth: number,
+ *   treeGuides: Array<"elbow" | "tee" | "blank" | "pipe">
+ * }>}
  */
 export function buildTreeGuides(items) {
   const ids = new Set(items.map(item => item.id));
+  /** @type {Map<string | null, GroupItem[]>} */
   const children = new Map();
   for (const item of items) {
-    const parentId = ids.has(item.parentId) ? item.parentId : null;
+    const parentId = item.parentId !== null && ids.has(item.parentId) ? item.parentId : null;
     if (!children.has(parentId)) children.set(parentId, []);
-    children.get(parentId).push(item);
+    children.get(parentId)?.push(item);
   }
 
+  /**
+   * @type {Array<GroupItem & {
+   *   displayParentId: string | null,
+   *   isLastSibling: boolean,
+   *   hasDisplayedChildren: boolean,
+   *   effectiveDepth: number,
+   *   treeGuides: Array<"elbow" | "tee" | "blank" | "pipe">
+   * }>}
+   */
   const projected = [];
+  /**
+   * @param {string | null} displayParentId
+   * @param {Array<"elbow" | "tee" | "blank" | "pipe">} ancestorGuides
+   */
   const visit = (displayParentId, ancestorGuides) => {
     const siblings = children.get(displayParentId) ?? [];
     for (const [index, item] of siblings.entries()) {
       const isRoot = displayParentId === null;
       const isLastSibling = index === siblings.length - 1;
-      const treeGuides = isRoot ? [] : [...ancestorGuides, isLastSibling ? "elbow" : "tee"];
+      const branch = /** @type {"elbow" | "tee"} */ (isLastSibling ? "elbow" : "tee");
+      const guide = /** @type {"blank" | "pipe"} */ (isLastSibling ? "blank" : "pipe");
+      const treeGuides = isRoot ? [] : [...ancestorGuides, branch];
       const hasDisplayedChildren = children.has(item.id);
       projected.push({
         ...item,
@@ -923,7 +1158,7 @@ export function buildTreeGuides(items) {
         treeGuides
       });
       if (hasDisplayedChildren) {
-        visit(item.id, isRoot ? [] : [...ancestorGuides, isLastSibling ? "blank" : "pipe"]);
+        visit(item.id, isRoot ? [] : [...ancestorGuides, guide]);
       }
     }
   };
@@ -931,7 +1166,17 @@ export function buildTreeGuides(items) {
   return projected;
 }
 
-/** Filter and project dependency groups for the main grouped list. */
+/**
+ * Filter and project dependency groups for the main grouped list.
+ * @param {ModuleCatalog} catalog
+ * @param {{
+ *   matchedIds?: Set<string>,
+ *   draft?: DraftState | null,
+ *   report?: Map<string, DraftReportEntry> | null,
+ *   pins?: Set<string>
+ * }} [options]
+ * @returns {ProjectedModuleGroup[]}
+ */
 export function selectGroupedModules(catalog, {
   matchedIds = new Set(catalog.entries.keys()),
   draft = null,
@@ -939,6 +1184,7 @@ export function selectGroupedModules(catalog, {
   pins = new Set()
 } = {}) {
   const draftReport = report ?? (draft ? evaluateDraft(catalog, draft) : null);
+  /** @type {ProjectedModuleGroup[]} */
   const grouped = [];
 
   for (const group of catalog.groups ?? []) {
@@ -964,6 +1210,7 @@ export function selectGroupedModules(catalog, {
       for (const id of item.externalReqs) externalDeps.add(id);
     }
 
+    /** @type {ProjectedGroupItem[]} */
     const items = buildTreeGuides(matchedRaw).map(item => ({
       ...item,
       entry: catalog.entries.get(item.id),
@@ -989,7 +1236,14 @@ export function selectGroupedModules(catalog, {
   return grouped;
 }
 
-/** Return draft-aware summary counts. */
+/**
+ * Return draft-aware summary counts.
+ * @param {ModuleCatalog} catalog
+ * @param {DraftState} draft
+ * @param {Set<string>} [pins]
+ * @param {Map<string, DraftReportEntry> | null} [report]
+ * @returns {ModuleCounts}
+ */
 export function countModules(catalog, draft, pins = new Set(), report = null) {
   const draftReport = report ?? evaluateDraft(catalog, draft);
   const counts = {
@@ -1014,15 +1268,21 @@ export function countModules(catalog, draft, pins = new Set(), report = null) {
   return counts;
 }
 
-/** Return the full upstream dependency closure for an installed module. */
+/**
+ * Return the full upstream dependency closure for an installed module.
+ * @param {ModuleCatalog} catalog
+ * @param {string} id
+ * @returns {Set<string>}
+ */
 export function upstreamClosure(catalog, id) {
+  /** @type {Set<string>} */
   const result = new Set();
   const queue = [...(catalog.entries.get(id)?.requires ?? [])].map(relation => relation.id);
   while (queue.length) {
     const current = queue.shift();
-    if (result.has(current) || !catalog.entries.has(current)) continue;
+    if (current === undefined || result.has(current) || !catalog.entries.has(current)) continue;
     result.add(current);
-    for (const relation of catalog.entries.get(current).requires) queue.push(relation.id);
+    for (const relation of catalog.entries.get(current)?.requires ?? []) queue.push(relation.id);
   }
   return result;
 }
@@ -1030,6 +1290,20 @@ export function upstreamClosure(catalog, id) {
 /**
  * Build the graph view. Matched nodes are solid; direct context neighbors are
  * included so a search result never appears detached from what it requires.
+ *
+ * @param {ModuleCatalog} catalog
+ * @param {{
+ *   matchedIds?: Set<string>,
+ *   pins?: Set<string>,
+ *   scope?: GraphScope | string,
+ *   selectedId?: string | null,
+ *   groupIds?: Iterable<string> | null,
+ *   showIsolated?: boolean,
+ *   includeContext?: boolean,
+ *   query?: string,
+ *   filter?: ModuleFilter | string
+ * }} [options]
+ * @returns {GraphViewResult}
  */
 export function buildGraphView(catalog, {
   matchedIds = new Set(),
@@ -1050,8 +1324,10 @@ export function buildGraphView(catalog, {
   if (scope === "pinned") base = new Set([...base].filter(id => pins.has(id)));
 
   const visible = new Set(base);
+  /** @type {Set<string>} */
   const context = new Set();
 
+  /** @param {string} id */
   const addContext = id => {
     if (!catalog.entries.has(id) || visible.has(id)) return;
     visible.add(id);
@@ -1064,8 +1340,10 @@ export function buildGraphView(catalog, {
     if (selectedId && catalog.entries.has(selectedId)) {
       visible.add(selectedId);
       const entry = catalog.entries.get(selectedId);
-      for (const relation of [...entry.requires, ...entry.recommends, ...entry.conflicts]) {
-        if (catalog.entries.has(relation.id)) addContext(relation.id);
+      if (entry) {
+        for (const relation of [...entry.requires, ...entry.recommends, ...entry.conflicts]) {
+          if (catalog.entries.has(relation.id)) addContext(relation.id);
+        }
       }
       for (const dependent of catalog.dependents.get(selectedId) ?? []) addContext(dependent);
       for (const neighbor of catalog.conflictNeighbors.get(selectedId) ?? []) addContext(neighbor);
@@ -1083,6 +1361,7 @@ export function buildGraphView(catalog, {
     for (const id of matched) visible.add(id);
     for (const id of matched) {
       const entry = catalog.entries.get(id);
+      if (!entry) continue;
       for (const relation of [...entry.requires, ...entry.recommends, ...entry.conflicts]) {
         if (catalog.entries.has(relation.id)) addContext(relation.id);
       }
@@ -1103,6 +1382,7 @@ export function buildGraphView(catalog, {
   if (selectedId && catalog.entries.has(selectedId)) visible.add(selectedId);
 
   // Add missing packages referenced by visible installed modules.
+  /** @type {Set<string>} */
   const missing = new Set();
   for (const id of visible) {
     for (const relation of catalog.entries.get(id)?.requires ?? []) {
@@ -1115,8 +1395,8 @@ export function buildGraphView(catalog, {
   const edges = catalog.edges.filter(edge => visible.has(edge.from) && visible.has(edge.to));
   const degree = new Map([...visible].map(id => [id, 0]));
   for (const edge of edges) {
-    if (degree.has(edge.from)) degree.set(edge.from, degree.get(edge.from) + 1);
-    if (degree.has(edge.to)) degree.set(edge.to, degree.get(edge.to) + 1);
+    if (degree.has(edge.from)) degree.set(edge.from, (degree.get(edge.from) ?? 0) + 1);
+    if (degree.has(edge.to)) degree.set(edge.to, (degree.get(edge.to) ?? 0) + 1);
   }
 
   let hiddenIsolated = 0;
@@ -1129,6 +1409,7 @@ export function buildGraphView(catalog, {
     }
   }
 
+  /** @type {GraphViewNode[]} */
   const nodes = [...visible].map(id => {
     const entry = catalog.entries.get(id);
     if (!entry) {
@@ -1170,6 +1451,10 @@ export function buildGraphView(catalog, {
   };
 }
 
+/**
+ * @param {ModuleEntry} entry
+ * @returns {ModuleIssue | null}
+ */
 function baseError(entry) {
   return entry.baseIssues.find(issue => ["systemVersion", "systemUnsupported", "coreIncompatible", "missingSystem"].includes(issue.code)) ?? null;
 }
@@ -1180,6 +1465,12 @@ function baseError(entry) {
  * Enabling includes the required installed dependency closure. Disabling
  * includes all currently enabled dependents. Errors make the action
  * impossible; conflicts are returned for a confirmation prompt.
+ *
+ * @param {ModuleCatalog} catalog
+ * @param {DraftState} draft
+ * @param {string} id
+ * @param {boolean} next
+ * @returns {TogglePlan}
  */
 export function planToggle(catalog, draft, id, next) {
   const entry = catalog.entries.get(id);
@@ -1189,14 +1480,26 @@ export function planToggle(catalog, draft, id, next) {
   return next ? planEnable(catalog, draft, entry) : planDisable(catalog, draft, entry);
 }
 
+/**
+ * @param {ModuleCatalog} catalog
+ * @param {DraftState} draft
+ * @param {ModuleEntry} entry
+ * @returns {TogglePlan}
+ */
 function planEnable(catalog, draft, entry) {
+  /** @type {ModuleIssue[]} */
   const errors = [];
+  /** @type {ToggleChange[]} */
   const changes = [];
+  /** @type {Set<string>} */
   const seen = new Set();
+  /** @type {Set<string>} */
   const blocked = new Set();
 
+  /** @param {ModuleEntry} target */
   const describe = target => ({id: target.id, title: target.title});
 
+  /** @param {ModuleEntry} target */
   const visit = target => {
     if (seen.has(target.id) || getState(draft, target.id)) return;
     seen.add(target.id);
@@ -1235,9 +1538,11 @@ function planEnable(catalog, draft, entry) {
   if (errors.length) return {ok: false, changes: [], errors, conflicts: []};
 
   // Apply the proposal conceptually to find conflicts that would become active.
-  const nextDraft = new Map(draft);
+  const nextDraft = draft instanceof Map ? new Map(draft) : new Map(Object.entries(draft ?? {}));
   for (const change of changes) nextDraft.set(change.id, true);
+  /** @type {Array<{ id: string, title: string }>} */
   const conflicts = [];
+  /** @type {Set<string>} */
   const conflictSeen = new Set();
   for (const change of changes) {
     for (const otherId of catalog.conflictNeighbors.get(change.id) ?? []) {
@@ -1251,6 +1556,12 @@ function planEnable(catalog, draft, entry) {
   return {ok: true, changes, errors: [], conflicts};
 }
 
+/**
+ * @param {ModuleCatalog} catalog
+ * @param {DraftState} draft
+ * @param {ModuleEntry} entry
+ * @returns {TogglePlan}
+ */
 function planDisable(catalog, draft, entry) {
   if (entry.mandatory) {
     return {
@@ -1260,12 +1571,15 @@ function planDisable(catalog, draft, entry) {
       conflicts: []
     };
   }
+  /** @type {ToggleChange[]} */
   const changes = [{id: entry.id, next: false, reason: "root"}];
   const seen = new Set([entry.id]);
+  /** @type {ModuleIssue[]} */
   const errors = [];
   const queue = [entry.id];
   while (queue.length) {
     const current = queue.shift();
+    if (current === undefined) continue;
     for (const dependentId of catalog.dependents.get(current) ?? []) {
       if (seen.has(dependentId) || !getState(draft, dependentId)) continue;
       const dependent = catalog.entries.get(dependentId);
@@ -1287,16 +1601,28 @@ function planDisable(catalog, draft, entry) {
   return {ok: true, changes, errors: [], conflicts: []};
 }
 
-/** Apply a plan to a copy of the draft. */
+/**
+ * Apply a plan to a copy of the draft.
+ * @param {DraftState} draft
+ * @param {TogglePlan} plan
+ * @returns {Map<string, boolean>}
+ */
 export function applyPlan(draft, plan) {
-  const next = new Map(draft);
+  const next = draft instanceof Map ? new Map(draft) : new Map(Object.entries(draft ?? {}));
   for (const change of plan.changes) next.set(change.id, change.next);
   return next;
 }
 
-/** Validate the complete draft before writing it to the world setting. */
+/**
+ * Validate the complete draft before writing it to the world setting.
+ * @param {ModuleCatalog} catalog
+ * @param {DraftState} draft
+ * @returns {{ errors: ModuleIssue[], warnings: ModuleIssue[] }}
+ */
 export function validateDraft(catalog, draft) {
+  /** @type {ModuleIssue[]} */
   const errors = [];
+  /** @type {ModuleIssue[]} */
   const warnings = [];
   for (const entry of catalog.entries.values()) {
     const active = getState(draft, entry.id);
@@ -1340,6 +1666,10 @@ export function validateDraft(catalog, draft) {
   return {errors, warnings};
 }
 
+/**
+ * @param {ModuleIssue} error
+ * @returns {string}
+ */
 function validationErrorKey(error) {
   return [error.code, error.module?.id ?? "", error.params?.id ?? "", error.params?.title ?? ""].join(":");
 }
@@ -1347,6 +1677,10 @@ function validationErrorKey(error) {
 /**
  * Validate only errors introduced by the draft. A pre-existing issue in an
  * unrelated, unchanged module must not block saving a different change.
+ *
+ * @param {ModuleCatalog} catalog
+ * @param {DraftState} draft
+ * @returns {{ errors: ModuleIssue[], warnings: ModuleIssue[] }}
  */
 export function validateChanges(catalog, draft) {
   const baseline = validateDraft(catalog, createDraft(catalog));
@@ -1354,13 +1688,17 @@ export function validateChanges(catalog, draft) {
   const changed = new Set(diffDraft(catalog, draft));
   const validation = validateDraft(catalog, draft);
   const errors = validation.errors.filter(error => {
-    if (changed.has(error.module?.id)) return true;
+    if (error.module?.id && changed.has(error.module.id)) return true;
     return !baselineErrors.has(validationErrorKey(error));
   });
   return {errors, warnings: validation.warnings};
 }
 
-/** Return ids whose saved configuration differs from the loaded state. */
+/**
+ * Return ids whose saved configuration differs from the loaded state.
+ * @param {ModuleCatalog} catalog
+ * @returns {string[]}
+ */
 export function pendingReloadIds(catalog) {
   return [...catalog.entries.values()].filter(entry => entry.configured !== entry.active).map(entry => entry.id);
 }

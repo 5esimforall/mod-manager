@@ -1,3 +1,5 @@
+// @ts-check
+
 export const MODULE_ID = "mod-manager";
 
 export const SETTINGS = Object.freeze({
