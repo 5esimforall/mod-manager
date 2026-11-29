@@ -11,6 +11,7 @@ import {
   diffDraft,
   evaluateDraft,
   matchesQuery,
+  normalizeColdVault,
   pendingReloadIds,
   planToggle,
   queryTokens,
@@ -574,4 +575,48 @@ test("group graph scope includes group members as matched and cross-group neighb
   assert.equal(graph.nodes.find(node => node.id === "babele").context, false);
   assert.equal(graph.nodes.find(node => node.id === "lib-wrapper").context, true);
   assert.equal(graph.nodes.find(node => node.id === "absent").missing, true);
+});
+
+test("cold vault sealed metadata warns only when active alongside Cold Fish and plans enable prompt", () => {
+  const catalog = catalogOf([
+    mod("cold-fish", {active: true}),
+    mod("sealed-lib", {title: "Sealed Lib", active: false}),
+    mod("sealed-addon", {title: "Sealed Addon", active: false, relationships: {requires: [relation("sealed-lib")]}})
+  ], {configured: {"cold-fish": true}});
+
+  const coldVault = {
+    active: true,
+    snapshotId: "snap-1",
+    modules: [
+      {moduleId: "sealed-lib", title: "Sealed Lib", packCount: 2, entryCount: 40, collections: ["sealed-lib.a", "sealed-lib.b"]},
+      {moduleId: "sealed-addon", title: "Sealed Addon", packCount: 1, entryCount: 12, collections: ["sealed-addon.c"]}
+    ]
+  };
+  assert.equal(normalizeColdVault(coldVault).get("sealed-lib").entryCount, 40);
+
+  const inactiveDraft = createDraft(catalog);
+  const inactiveReport = evaluateDraft(catalog, inactiveDraft, {coldVault});
+  assert.equal(inactiveReport.get("sealed-lib").hasIssues, false);
+  assert.equal(inactiveReport.get("sealed-addon").hasIssues, false);
+
+  const enablePlan = planToggle(catalog, inactiveDraft, "sealed-addon", true, {coldVault});
+  assert.equal(enablePlan.ok, true);
+  assert.deepEqual(enablePlan.sealed.map(item => item.id), ["sealed-addon", "sealed-lib"]);
+
+  const activeDraft = applyPlan(inactiveDraft, enablePlan);
+  const activeReport = evaluateDraft(catalog, activeDraft, {coldVault});
+  assert.equal(activeReport.get("sealed-addon").hasIssues, true);
+  assert.equal(activeReport.get("sealed-addon").warningCount, 1);
+  assert.equal(activeReport.get("sealed-addon").issues.some(issue => issue.code === "coldVaultActive"), true);
+
+  // Disabling Cold Fish in the draft clears both the duplicate warning and enable confirmation.
+  const withoutColdFish = new Map(activeDraft);
+  withoutColdFish.set("cold-fish", false);
+  const cleanReport = evaluateDraft(catalog, withoutColdFish, {coldVault});
+  assert.equal(cleanReport.get("sealed-addon").hasIssues, false);
+
+  const switchOverDraft = new Map(inactiveDraft);
+  switchOverDraft.set("cold-fish", false);
+  const switchOverPlan = planToggle(catalog, switchOverDraft, "sealed-addon", true, {coldVault});
+  assert.deepEqual(switchOverPlan.sealed, []);
 });

@@ -19,9 +19,27 @@ globalThis.ResizeObserver = class {
 
 const messages = [];
 const confirmations = [];
+const hooks = new Map();
 let configured = {};
 let pinned = [];
 let dialogConfirm = false;
+
+globalThis.Hooks = {
+  on(event, fn) {
+    if (!hooks.has(event)) hooks.set(event, []);
+    hooks.get(event).push(fn);
+    return fn;
+  },
+  off(event, fn) {
+    const list = hooks.get(event);
+    if (!list) return;
+    const index = list.indexOf(fn);
+    if (index >= 0) list.splice(index, 1);
+  },
+  callAll(event, ...args) {
+    for (const fn of [...(hooks.get(event) ?? [])]) fn(...args);
+  }
+};
 
 class ApplicationV2 {
   static DEFAULT_OPTIONS = {position: {}};
@@ -130,7 +148,8 @@ function mod(id, overrides = {}) {
     incompatibleWithCoreVersion: overrides.incompatibleWithCoreVersion ?? false,
     packs: [],
     scripts: [],
-    esmodules: []
+    esmodules: [],
+    ...(overrides.api !== undefined ? {api: overrides.api} : {})
   };
 }
 
@@ -139,6 +158,7 @@ function reset(modules, config = {}, initialPins = []) {
   pinned = [...initialPins];
   messages.length = 0;
   confirmations.length = 0;
+  hooks.clear();
   dialogConfirm = false;
   game.modules = modules;
   game.world.relationships.requires = [];
@@ -659,4 +679,291 @@ test("closing with a dirty draft asks for confirmation", async () => {
   dialogConfirm = true;
   await app.close();
   assert.equal(app.rendered, false);
+});
+
+test("displays cold vault status without polluting Issues, confirms re-enable, and hydrates reactively", async () => {
+  let currentSealed = {
+    active: false,
+    snapshotId: null,
+    contentHash: null,
+    modules: []
+  };
+  let asyncSealed = {
+    active: true,
+    snapshotId: "snap-m5",
+    contentHash: "abc123",
+    modules: [
+      {moduleId: "sealed-pack", title: "Sealed Pack", packCount: 3, entryCount: 150, collections: ["sealed-pack.items"]}
+    ]
+  };
+  reset([
+    mod("cold-fish", {
+      active: true,
+      api: {
+        getSealedModules: () => currentSealed,
+        loadSealedModules: async () => {
+          currentSealed = asyncSealed;
+          return currentSealed;
+        }
+      }
+    }),
+    mod("sealed-pack", {title: "Sealed Pack", active: false})
+  ], {"cold-fish": true});
+
+  const app = await render();
+  await nextTurn();
+
+  const statusNode = row(app, "sealed-pack").querySelector(".mm-row__status--cold-vault");
+  assert.ok(statusNode);
+  assert.equal(statusNode.textContent, "");
+  assert.equal(statusNode.dataset.tooltip, "Indexed in Cold Vault (3 packs, 150 entries)");
+  assert.equal(statusNode.getAttribute("aria-label"), statusNode.dataset.tooltip);
+  assert.equal(app.element.querySelector('[data-filter="issues"]'), null);
+
+  row(app, "sealed-pack").querySelector(".mm-row__main").click();
+  assert.ok(app.element.querySelector(".mm-badge--cold-vault"));
+  assert.match(app.element.querySelector(".mm-details-note--cold-vault").textContent, /3 pack\(s\) \(150 entries\)/);
+
+  // Cancel soft confirmation keeps the sealed module disabled.
+  dialogConfirm = false;
+  row(app, "sealed-pack").querySelector("input").click();
+  await nextTurn();
+  assert.equal(confirmations.at(-1).window.title, "Already indexed in Cold Vault");
+  assert.equal(row(app, "sealed-pack").querySelector("input").checked, false);
+  assert.equal(app.hasUnsavedChanges(), false);
+
+  // Confirm soft prompt enables in draft and surfaces coldVaultActive warning.
+  dialogConfirm = true;
+  row(app, "sealed-pack").querySelector("input").click();
+  await nextTurn();
+  assert.equal(row(app, "sealed-pack").querySelector("input").checked, true);
+  assert.ok(row(app, "sealed-pack").querySelector(".mm-row__status--warning"));
+  assert.ok(app.element.querySelector('[data-filter="issues"]'));
+
+  // Snapshot change hook updates state reactively and detaches on close.
+  asyncSealed = {active: true, snapshotId: "snap-m5-2", contentHash: "def456", modules: []};
+  currentSealed = asyncSealed;
+  Hooks.callAll("coldFishSnapshotChanged");
+  await nextTurn();
+  assert.equal(row(app, "sealed-pack").querySelector(".mm-row__status--cold-vault"), null);
+  assert.equal((hooks.get("coldFishSnapshotChanged") ?? []).length, 1);
+
+  await app.close({allowUnsaved: true});
+  assert.equal((hooks.get("coldFishSnapshotChanged") ?? []).length, 0);
+});
+
+test("clicking starred cards or catalog rows syncs selection in place without scrolling", async () => {
+  reset([
+    mod("lib", {active: true}),
+    mod("feature", {active: true, relationships: {requires: [{id: "lib"}]}}),
+    mod("child", {relationships: {requires: [{id: "feature"}]}}),
+    mod("idle")
+  ], {lib: true, feature: true}, ["feature", "idle"]);
+
+  const app = await render();
+  const main = app.element.querySelector(".mm-main");
+  const scrollCalls = [];
+  main.scrollTo = options => { scrollCalls.push(options); };
+  Object.defineProperty(main, "clientHeight", {value: 400, configurable: true});
+  Object.defineProperty(main, "scrollHeight", {value: 1600, configurable: true});
+  main.getBoundingClientRect = () => ({top: 100, bottom: 500, height: 400});
+
+  const featureRow = row(app, "feature");
+  const featureBtn = featureRow.querySelector(".mm-row__main");
+  const libRow = row(app, "lib");
+  const childRow = row(app, "child");
+  const idleRow = row(app, "idle");
+  const featureCard = app.element.querySelector('.mm-starred-card[data-node-id="feature"]');
+  const idleCard = app.element.querySelector('.mm-starred-card[data-node-id="idle"]');
+
+  // Keep rows far below the viewport to verify direct clicks never scroll to them.
+  for (const item of [libRow, featureRow, childRow, idleRow]) {
+    item.getBoundingClientRect = () => ({top: 900, bottom: 930, height: 30});
+  }
+
+  featureCard.querySelector(".mm-starred-card__main").click();
+  assert.equal(scrollCalls.length, 0);
+  assert.equal(app.element.querySelector('.mm-starred-card[data-node-id="feature"]'), featureCard);
+  assert.equal(row(app, "feature"), featureRow);
+  assert.equal(featureCard.classList.contains("is-selected"), true);
+  assert.equal(featureCard.querySelector(".mm-starred-card__main").getAttribute("aria-current"), "true");
+  assert.equal(featureRow.classList.contains("is-selected"), true);
+  assert.equal(featureBtn.getAttribute("aria-current"), "true");
+  assert.equal(libRow.classList.contains("is-upstream"), true);
+  assert.equal(childRow.classList.contains("is-downstream"), true);
+  assert.match(app.element.querySelector(".mm-details").textContent, /feature/);
+
+  // Clicking a catalog row updates classes and details in place without rebuilding DOM or scrolling.
+  idleRow.querySelector(".mm-row__main").click();
+  assert.equal(scrollCalls.length, 0);
+  assert.equal(row(app, "feature"), featureRow);
+  assert.equal(row(app, "idle"), idleRow);
+  assert.equal(app.element.querySelector('.mm-starred-card[data-node-id="idle"]'), idleCard);
+  assert.equal(featureRow.classList.contains("is-selected"), false);
+  assert.equal(featureBtn.getAttribute("aria-current"), "false");
+  assert.equal(libRow.classList.contains("is-upstream"), false);
+  assert.equal(childRow.classList.contains("is-downstream"), false);
+  assert.equal(featureCard.classList.contains("is-selected"), false);
+  assert.equal(idleRow.classList.contains("is-selected"), true);
+  assert.equal(idleCard.classList.contains("is-selected"), true);
+  assert.match(app.element.querySelector(".mm-details").textContent, /idle/);
+
+  await app.close({allowUnsaved: true});
+});
+
+test("opening and closing details compensates scrollTop for starred shelf reflow and prevents focus scroll", async () => {
+  reset([
+    mod("alpha"),
+    mod("beta"),
+    mod("gamma")
+  ], {}, ["alpha", "beta", "gamma"]);
+
+  const app = await render();
+  const workspace = app.element.querySelector(".mm-workspace");
+  const main = app.element.querySelector(".mm-main");
+  Object.defineProperty(main, "clientHeight", {value: 400, configurable: true});
+  Object.defineProperty(main, "scrollHeight", {value: 1600, configurable: true});
+  main.getBoundingClientRect = () => ({top: 100, bottom: 500, height: 400});
+  main.scrollTop = 200;
+
+  const shift = () => (workspace.classList.contains("has-selection") ? 72 : 0);
+  row(app, "alpha").getBoundingClientRect = () => ({top: 40 + shift(), bottom: 70 + shift(), height: 30});
+  row(app, "beta").getBoundingClientRect = () => ({top: 260 + shift(), bottom: 290 + shift(), height: 30});
+  row(app, "gamma").getBoundingClientRect = () => ({top: 320 + shift(), bottom: 350 + shift(), height: 30});
+
+  const betaBtn = row(app, "beta").querySelector(".mm-row__main");
+  const focusCalls = [];
+  const originalFocus = betaBtn.focus.bind(betaBtn);
+  betaBtn.focus = options => {
+    focusCalls.push(options);
+    originalFocus(options);
+  };
+
+  betaBtn.click();
+  assert.equal(workspace.classList.contains("has-selection"), true);
+  assert.equal(main.scrollTop, 272);
+
+  app.element.querySelector('[data-action="close-details"]').click();
+  assert.equal(workspace.classList.contains("has-selection"), false);
+  assert.equal(main.scrollTop, 200);
+  assert.deepEqual(focusCalls, [{preventScroll: true}]);
+
+  await app.close({allowUnsaved: true});
+});
+
+test("explicit jumps scroll smoothly only when offscreen, pulse target row, and respect reduced motion", async () => {
+  reset([
+    mod("lib", {active: true}),
+    mod("feature", {active: true, relationships: {requires: [{id: "lib"}], recommends: [{id: "other-a"}]}}),
+    mod("child", {relationships: {requires: [{id: "feature"}]}}),
+    mod("other-a", {active: true}),
+    mod("other-b", {relationships: {requires: [{id: "other-a"}]}})
+  ], {lib: true, feature: true});
+
+  const originalMatchMedia = window.matchMedia;
+  const originalGetRect = dom.window.HTMLElement.prototype.getBoundingClientRect;
+  let reducedMotion = false;
+  const rowRects = new Map([
+    ["lib", {top: 900, bottom: 930, height: 30}],
+    ["feature", {top: 220, bottom: 250, height: 30}],
+    ["child", {top: 260, bottom: 290, height: 30}],
+    ["other-a", {top: 900, bottom: 930, height: 30}],
+    ["other-b", {top: 940, bottom: 970, height: 30}]
+  ]);
+  const groupRects = new Map();
+  window.matchMedia = query => ({
+    matches: query === "(prefers-reduced-motion: reduce)" ? reducedMotion : false,
+    media: query,
+    addEventListener() {},
+    removeEventListener() {}
+  });
+  dom.window.HTMLElement.prototype.getBoundingClientRect = function() {
+    if (this.classList?.contains("mm-row") && rowRects.has(this.dataset.nodeId)) {
+      return rowRects.get(this.dataset.nodeId);
+    }
+    if (this.classList?.contains("mm-group") && groupRects.has(this.dataset.groupId)) {
+      return groupRects.get(this.dataset.groupId).card;
+    }
+    if (this.classList?.contains("mm-group__head")) {
+      const groupId = this.closest?.(".mm-group")?.dataset?.groupId;
+      if (groupId && groupRects.has(groupId)) return groupRects.get(groupId).head;
+    }
+    return originalGetRect.call(this);
+  };
+
+  try {
+    const app = await render();
+    const main = app.element.querySelector(".mm-main");
+    const scrollCalls = [];
+    main.scrollTo = options => {
+      scrollCalls.push(options);
+      if (typeof options?.top === "number") main.scrollTop = options.top;
+    };
+    Object.defineProperty(main, "clientHeight", {value: 400, configurable: true});
+    Object.defineProperty(main, "scrollHeight", {value: 1600, configurable: true});
+    main.getBoundingClientRect = () => ({top: 100, bottom: 500, height: 400});
+    main.scrollTop = 120;
+
+    // Select feature directly (no scroll), then jump to visible child in Details: no scroll, pulse added.
+    row(app, "feature").querySelector(".mm-row__main").click();
+    assert.equal(scrollCalls.length, 0);
+
+    app.element.querySelector('.mm-details [data-action="select-module"][data-node-id="child"]').click();
+    assert.equal(scrollCalls.length, 0);
+    assert.equal(row(app, "child").classList.contains("is-arriving"), true);
+
+    // Jump back to feature, then jump to offscreen lib: scrolls smoothly to center (920 - 185 = 735) and pulses.
+    app.element.querySelector('.mm-details [data-action="select-module"][data-node-id="feature"]').click();
+    scrollCalls.length = 0;
+    app.element.querySelector('.mm-details [data-action="select-module"][data-node-id="lib"]').click();
+    assert.deepEqual(scrollCalls, [{top: 735, behavior: "smooth"}]);
+    assert.equal(row(app, "lib").classList.contains("is-arriving"), true);
+
+    // Focus group: skips scroll when tall group header is visible; scrolls with 10px top margin when offscreen.
+    groupRects.set("eco:lib", {
+      card: {top: 110, bottom: 610, height: 500},
+      head: {top: 110, bottom: 144, height: 34}
+    });
+    scrollCalls.length = 0;
+    app.element.querySelector('.mm-details [data-action="focus-group"]').click();
+    assert.equal(scrollCalls.length, 0);
+
+    main.scrollTop = 120;
+    groupRects.set("eco:lib", {
+      card: {top: 850, bottom: 1350, height: 500},
+      head: {top: 850, bottom: 884, height: 34}
+    });
+    app.element.querySelector('.mm-details [data-action="focus-group"]').click();
+    assert.deepEqual(scrollCalls, [{top: 860, behavior: "smooth"}]);
+
+    // Jumping via select-module to a collapsed group expands it and scrolls smoothly to the newly created row.
+    row(app, "feature").querySelector(".mm-row__main").click();
+    app.element.querySelector('[data-group-id="eco:other-a"] [data-action="toggle-group"]').click();
+    assert.equal(app.element.querySelector('[data-group-id="eco:other-a"]').classList.contains("is-collapsed"), true);
+    assert.equal(row(app, "other-a"), null);
+    scrollCalls.length = 0;
+    main.scrollTop = 120;
+    app.element.querySelector('.mm-details [data-action="select-module"][data-node-id="other-a"]').click();
+    assert.equal(app.element.querySelector('[data-group-id="eco:other-a"]').classList.contains("is-collapsed"), false);
+    assert.deepEqual(scrollCalls, [{top: 735, behavior: "smooth"}]);
+    assert.equal(row(app, "other-a").classList.contains("is-arriving"), true);
+
+    // Locating from the graph with reduced motion uses instant scroll and skips the arrival pulse.
+    app.element.querySelector('[data-group-id="eco:lib"] [data-action="toggle-group"]').click();
+    app.element.querySelector('.mm-toolbar [data-action="open-graph"]').click();
+    app.element.querySelector('.mm-node[data-node-id="lib"]').dispatchEvent(new dom.window.MouseEvent("click", {bubbles: true}));
+    scrollCalls.length = 0;
+    reducedMotion = true;
+    main.scrollTop = 120;
+    app.element.querySelector('[data-action="locate-selection"]').click();
+    assert.equal(app.element.querySelector(".mm-graph-overlay").hidden, true);
+    assert.equal(app.element.querySelector('[data-group-id="eco:lib"]').classList.contains("is-collapsed"), false);
+    assert.deepEqual(scrollCalls, [{top: 735, behavior: "auto"}]);
+    assert.equal(row(app, "lib").classList.contains("is-arriving"), false);
+
+    await app.close({allowUnsaved: true});
+  } finally {
+    window.matchMedia = originalMatchMedia;
+    dom.window.HTMLElement.prototype.getBoundingClientRect = originalGetRect;
+  }
 });

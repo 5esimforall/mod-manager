@@ -22,6 +22,12 @@
  * @typedef {import('../../types/catalog.d.ts').ModuleGroup} ModuleGroup
  * @typedef {import('../../types/catalog.d.ts').ModuleCatalog} ModuleCatalog
  * @typedef {import('../../types/catalog.d.ts').DraftState} DraftState
+ * @typedef {import('../../types/catalog.d.ts').ColdVaultModuleInfo} ColdVaultModuleInfo
+ * @typedef {import('../../types/catalog.d.ts').ColdVaultMap} ColdVaultMap
+ * @typedef {import('../../types/catalog.d.ts').ColdVaultState} ColdVaultState
+ * @typedef {import('../../types/catalog.d.ts').DraftEvaluationOptions} DraftEvaluationOptions
+ * @typedef {import('../../types/catalog.d.ts').PlanToggleOptions} PlanToggleOptions
+ * @typedef {import('../../types/catalog.d.ts').ColdVaultSealedNotice} ColdVaultSealedNotice
  * @typedef {import('../../types/catalog.d.ts').DraftReportEntry} DraftReportEntry
  * @typedef {import('../../types/catalog.d.ts').ToggleChange} ToggleChange
  * @typedef {import('../../types/catalog.d.ts').TogglePlan} TogglePlan
@@ -972,15 +978,75 @@ function addIssue(issues, issue) {
 }
 
 /**
+ * Normalize one Cold Vault module record into stable numeric and array fields.
+ * @param {string} moduleId
+ * @param {Partial<ColdVaultModuleInfo> | null | undefined} info
+ * @returns {ColdVaultModuleInfo}
+ */
+function normalizeColdVaultInfo(moduleId, info) {
+  return {
+    moduleId,
+    title: String(info?.title ?? moduleId),
+    packCount: Math.max(0, Number(info?.packCount) || 0),
+    entryCount: Math.max(0, Number(info?.entryCount) || 0),
+    collections: Array.isArray(info?.collections) ? info.collections.map(String) : []
+  };
+}
+
+/**
+ * Normalize Cold Vault sealed-module data from live Cold Fish state or test doubles.
+ * @param {ColdVaultState | ColdVaultMap | Record<string, Partial<ColdVaultModuleInfo>> | null | undefined} raw
+ * @returns {ColdVaultMap}
+ */
+export function normalizeColdVault(raw) {
+  /** @type {ColdVaultMap} */
+  const map = new Map();
+  if (!raw || typeof raw !== "object") return map;
+  if (raw instanceof Map) {
+    for (const [id, info] of raw.entries()) {
+      const moduleId = String(id ?? info?.moduleId ?? "").trim();
+      if (moduleId) map.set(moduleId, normalizeColdVaultInfo(moduleId, info));
+    }
+    return map;
+  }
+  if (Array.isArray(raw.modules)) {
+    if (raw.active === false) return map;
+    for (const info of raw.modules) {
+      const moduleId = String(info?.moduleId ?? "").trim();
+      if (moduleId) map.set(moduleId, normalizeColdVaultInfo(moduleId, info));
+    }
+    return map;
+  }
+  for (const [id, info] of Object.entries(raw)) {
+    if (!info || typeof info !== "object") continue;
+    const moduleId = String(info.moduleId ?? id).trim();
+    if (moduleId) map.set(moduleId, normalizeColdVaultInfo(moduleId, info));
+  }
+  return map;
+}
+
+/**
+ * True when Cold Vault stays active under the current draft (or Cold Fish is absent from catalog).
+ * @param {ModuleCatalog} catalog
+ * @param {DraftState} draft
+ * @returns {boolean}
+ */
+export function isColdVaultEffective(catalog, draft) {
+  return !catalog.entries.has("cold-fish") || getState(draft, "cold-fish");
+}
+
+/**
  * Evaluate issues that depend on the current draft, and return a per-module
  * report used by counts, filters, list rows, graph nodes and validation.
  * @param {ModuleCatalog} catalog
  * @param {DraftState} draft
+ * @param {DraftEvaluationOptions} [options]
  * @returns {Map<string, DraftReportEntry>}
  */
-export function evaluateDraft(catalog, draft) {
+export function evaluateDraft(catalog, draft, options = {}) {
   /** @type {Map<string, DraftReportEntry>} */
   const report = new Map();
+  const coldVault = isColdVaultEffective(catalog, draft) ? normalizeColdVault(options?.coldVault) : new Map();
   for (const entry of catalog.entries.values()) {
     /** @type {ModuleIssue[]} */
     const issues = [...entry.baseIssues];
@@ -1002,6 +1068,19 @@ export function evaluateDraft(catalog, draft) {
           code: "conflictActive",
           severity: "warning",
           params: {id, title: target?.title ?? id}
+        });
+      }
+    }
+    if (active) {
+      const sealed = coldVault.get(entry.id);
+      if (sealed) {
+        addIssue(issues, {
+          code: "coldVaultActive",
+          severity: "warning",
+          params: {
+            packCount: sealed.packCount,
+            entryCount: sealed.entryCount
+          }
         });
       }
     }
@@ -1470,23 +1549,25 @@ function baseError(entry) {
  * @param {DraftState} draft
  * @param {string} id
  * @param {boolean} next
+ * @param {PlanToggleOptions} [options]
  * @returns {TogglePlan}
  */
-export function planToggle(catalog, draft, id, next) {
+export function planToggle(catalog, draft, id, next, options = {}) {
   const entry = catalog.entries.get(id);
-  if (!entry) return {ok: false, changes: [], errors: [{code: "unknownModule", params: {id}}], conflicts: []};
+  if (!entry) return {ok: false, changes: [], errors: [{code: "unknownModule", params: {id}}], conflicts: [], sealed: []};
   const current = getState(draft, id);
-  if (current === next) return {ok: true, changes: [], errors: [], conflicts: []};
-  return next ? planEnable(catalog, draft, entry) : planDisable(catalog, draft, entry);
+  if (current === next) return {ok: true, changes: [], errors: [], conflicts: [], sealed: []};
+  return next ? planEnable(catalog, draft, entry, options) : planDisable(catalog, draft, entry);
 }
 
 /**
  * @param {ModuleCatalog} catalog
  * @param {DraftState} draft
  * @param {ModuleEntry} entry
+ * @param {PlanToggleOptions} [options]
  * @returns {TogglePlan}
  */
-function planEnable(catalog, draft, entry) {
+function planEnable(catalog, draft, entry, options = {}) {
   /** @type {ModuleIssue[]} */
   const errors = [];
   /** @type {ToggleChange[]} */
@@ -1553,7 +1634,23 @@ function planEnable(catalog, draft, entry) {
       conflicts.push({id: otherId, title: other?.title ?? otherId});
     }
   }
-  return {ok: true, changes, errors: [], conflicts};
+  /** @type {ColdVaultSealedNotice[]} */
+  const sealed = [];
+  const coldVault = isColdVaultEffective(catalog, nextDraft) ? normalizeColdVault(options?.coldVault) : new Map();
+  if (coldVault.size) {
+    for (const change of changes) {
+      const info = coldVault.get(change.id);
+      if (!info) continue;
+      const target = catalog.entries.get(change.id);
+      sealed.push({
+        id: change.id,
+        title: target?.title ?? info.title,
+        packCount: info.packCount,
+        entryCount: info.entryCount
+      });
+    }
+  }
+  return {ok: true, changes, errors: [], conflicts, sealed};
 }
 
 /**

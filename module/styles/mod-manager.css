@@ -450,6 +450,19 @@
 .mm-row.is-upstream.is-downstream::before {
   background: linear-gradient(var(--mm-blue) 50%, var(--mm-green) 50%);
 }
+@keyframes mm-row-arrive {
+  0% {
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mm-accent) 75%, transparent);
+    background-color: color-mix(in srgb, var(--mm-accent) 28%, transparent);
+  }
+  100% {
+    box-shadow: inset 0 0 0 1px transparent;
+    background-color: var(--mm-row-fill);
+  }
+}
+.mm-row.is-arriving {
+  animation: mm-row-arrive 480ms ease-out;
+}
 .mm-group__list .mm-row[data-depth="0"]:not(:first-child) { margin-top: 4px; }
 
 /* Tree guides stretch through the row, within the title column only. */
@@ -634,6 +647,7 @@
 .mm-row__status--pending { color: var(--mm-blue); }
 .mm-row__status--error { color: color-mix(in srgb, var(--mm-red) 80%, var(--mm-text)); }
 .mm-row__status--warning { color: var(--mm-warning); }
+.mm-row__status--cold-vault { color: var(--mm-blue); }
 .mm-row__status--unsaved { font-size: 10px; }
 /* Warnings are low-salience: a hollow ring, distinct from the filled unsaved pen in the same hue. */
 .mm-row__status--warning::before {
@@ -673,6 +687,7 @@
 }
 .mm-badge i { font-size: 9px; }
 .mm-badge--pending { color: var(--mm-accent); background: color-mix(in srgb, var(--mm-accent) 12%, transparent); }
+.mm-badge--cold-vault { color: var(--mm-blue); background: color-mix(in srgb, var(--mm-blue) 14%, transparent); }
 
 .mm-list-empty {
   display: flex;
@@ -838,6 +853,10 @@
   background: color-mix(in srgb, var(--mm-red) 8%, transparent);
   color: color-mix(in srgb, var(--mm-red) 65%, var(--mm-text));
 }
+.mm-details-note--cold-vault {
+  border-left-color: var(--mm-blue);
+  background: color-mix(in srgb, var(--mm-blue) 8%, transparent);
+}
 
 .mm-issues {
   list-style: none;
@@ -965,7 +984,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .mm-graph-modal { animation: none; }
+  .mm-graph-modal,
+  .mm-row.is-arriving { animation: none; }
 }
 
 .mm-map-head {

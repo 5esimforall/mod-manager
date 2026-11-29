@@ -115,6 +115,38 @@ export interface ModuleCatalog {
 
 export type DraftState = Map<string, boolean> | Record<string, boolean>;
 
+export interface ColdVaultModuleInfo {
+  moduleId: string;
+  title: string;
+  packCount: number;
+  entryCount: number;
+  collections: string[];
+}
+
+export type ColdVaultMap = Map<string, ColdVaultModuleInfo>;
+
+export interface ColdVaultState {
+  active?: boolean;
+  snapshotId?: string | null;
+  contentHash?: string | null;
+  modules?: Array<Partial<ColdVaultModuleInfo> & { moduleId: string }>;
+}
+
+export interface DraftEvaluationOptions {
+  coldVault?: ColdVaultState | ColdVaultMap | Record<string, Partial<ColdVaultModuleInfo>> | null;
+}
+
+export interface PlanToggleOptions {
+  coldVault?: ColdVaultState | ColdVaultMap | Record<string, Partial<ColdVaultModuleInfo>> | null;
+}
+
+export interface ColdVaultSealedNotice {
+  id: string;
+  title: string;
+  packCount: number;
+  entryCount: number;
+}
+
 export interface DraftReportEntry {
   issues: ModuleIssue[];
   hasIssues: boolean;
@@ -133,6 +165,7 @@ export interface TogglePlan {
   changes: ToggleChange[];
   errors: ModuleIssue[];
   conflicts: Array<{ id: string; title: string }>;
+  sealed?: ColdVaultSealedNotice[];
 }
 
 export interface GraphNodeInput {
