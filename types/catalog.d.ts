@@ -178,7 +178,6 @@ export interface GraphEdgeInput {
   from: string;
   to: string;
   kind: "requires" | "recommends" | "conflicts";
-  [key: string]: unknown;
 }
 
 export interface PositionedNode {

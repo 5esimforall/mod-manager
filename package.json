@@ -5,10 +5,11 @@
   "scripts": {
     "test": "node --test tests/*.test.mjs",
     "typecheck": "tsc --noEmit",
-    "check": "node tools/check-lang.mjs && node --check module/scripts/main.mjs && node --check module/scripts/app.mjs && node --check module/scripts/catalog.mjs && node --check module/scripts/graph-layout.mjs && node --check tools/package.mjs && node --check tools/check-lang.mjs && npm run typecheck",
+    "check": "node tools/check-lang.mjs && node --check module/scripts/main.mjs && node --check module/scripts/app.mjs && node --check module/scripts/catalog.mjs && node --check module/scripts/graph-layout.mjs && node --check tools/package.mjs && node --check tools/check-lang.mjs && tsc --noEmit",
     "package": "node tools/package.mjs"
   },
   "devDependencies": {
+    "fvtt-types": "github:5esimforall/fvtt-types-v13#v13.351.1",
     "jsdom": "^26.1.0",
     "typescript": "^7.0.2"
   }

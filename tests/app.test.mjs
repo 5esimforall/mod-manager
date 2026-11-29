@@ -60,7 +60,7 @@ class ApplicationV2 {
     content.className = "window-content mod-manager-content";
     frame.append(content);
     this.element = frame;
-    const result = this._renderHTML({}, {isFirstRender: true});
+    const result = await this._renderHTML({}, {isFirstRender: true});
     this._replaceHTML(result, content, {});
     document.body.append(frame);
     this.rendered = true;

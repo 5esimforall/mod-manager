@@ -1,3 +1,5 @@
+// @ts-check
+
 import {
   applyPlan,
   buildCatalog,
@@ -20,8 +22,123 @@ import {
 import {edgePath, fitViewport, layoutGraph, truncateLabel} from "./graph-layout.mjs";
 import {MODULE_ID, SETTINGS} from "./constants.mjs";
 
+/**
+ * @typedef {import('../../types/catalog.d.ts').ModuleFilter} ModuleFilter
+ * @typedef {import('../../types/catalog.d.ts').GraphScope} GraphScope
+ * @typedef {import('../../types/catalog.d.ts').CompatibilityRange} CompatibilityRange
+ * @typedef {import('../../types/catalog.d.ts').ModuleIssue} ModuleIssue
+ * @typedef {import('../../types/catalog.d.ts').ModuleEntry} ModuleEntry
+ * @typedef {import('../../types/catalog.d.ts').ProjectedModuleGroup} ProjectedModuleGroup
+ * @typedef {import('../../types/catalog.d.ts').ProjectedGroupItem} ProjectedGroupItem
+ * @typedef {import('../../types/catalog.d.ts').ModuleCatalog} ModuleCatalog
+ * @typedef {import('../../types/catalog.d.ts').ColdVaultState} ColdVaultState
+ * @typedef {import('../../types/catalog.d.ts').ColdVaultMap} ColdVaultMap
+ * @typedef {import('../../types/catalog.d.ts').ColdVaultSealedNotice} ColdVaultSealedNotice
+ * @typedef {import('../../types/catalog.d.ts').DraftReportEntry} DraftReportEntry
+ * @typedef {import('../../types/catalog.d.ts').ModuleCounts} ModuleCounts
+ * @typedef {import('../../types/catalog.d.ts').GraphViewNode} GraphViewNode
+ * @typedef {import('../../types/catalog.d.ts').GraphViewResult} GraphViewResult
+ * @typedef {import('../../types/catalog.d.ts').PositionedNode} PositionedNode
+ * @typedef {import('../../types/catalog.d.ts').GraphBounds} GraphBounds
+ * @typedef {import('../../types/catalog.d.ts').ViewportTransform} ViewportTransform
+ * @typedef {import('../../types/catalog.d.ts').TogglePlan} TogglePlan
+ * @typedef {import('../../types/catalog.d.ts').ModuleRelation} ModuleRelation
+ * @typedef {HTMLElement | SVGElement} InteractiveElement
+ * @typedef {{ control: string, id: string | null, groupId: string | null }} ZoneFocus
+ * @typedef {{
+ *   type: "node",
+ *   id: string,
+ *   pointerId: number,
+ *   startX: number,
+ *   startY: number,
+ *   x: number,
+ *   y: number,
+ *   moved: boolean
+ * } | {
+ *   type: "pan",
+ *   pointerId: number,
+ *   startX: number,
+ *   startY: number,
+ *   viewX: number,
+ *   viewY: number,
+ *   moved: boolean
+ * }} GraphDragState
+ * @typedef {{
+ *   shell: HTMLElement,
+ *   search: HTMLInputElement,
+ *   kbdHint: HTMLElement,
+ *   clear: HTMLButtonElement,
+ *   filters: HTMLElement,
+ *   viewGrouped: HTMLButtonElement,
+ *   viewFlat: HTMLButtonElement,
+ *   collapseAll: HTMLButtonElement,
+ *   workspace: HTMLElement,
+ *   main: HTMLElement,
+ *   starred: HTMLElement,
+ *   starredCount: HTMLElement,
+ *   starredToggle: HTMLButtonElement,
+ *   starredGrid: HTMLElement,
+ *   catalog: HTMLElement,
+ *   groups: HTMLElement,
+ *   flatList: HTMLUListElement,
+ *   listEmpty: HTMLElement,
+ *   details: HTMLElement | null,
+ *   statusText: HTMLElement,
+ *   statusDot: HTMLElement,
+ *   save: HTMLButtonElement,
+ *   discard: HTMLButtonElement,
+ *   reload: HTMLButtonElement,
+ *   graphOverlay: HTMLElement,
+ *   mapStats: HTMLElement,
+ *   mapCanvas: HTMLElement,
+ *   graph: SVGSVGElement,
+ *   mapEmpty: HTMLElement,
+ *   mapNote: HTMLElement,
+ *   graphSelection: HTMLElement,
+ *   viewport: SVGGElement | null
+ * }} ModManagerElements
+ * @typedef {{
+ *   catalog: ModuleCatalog,
+ *   draft: Map<string, boolean>,
+ *   pinned: Set<string>,
+ *   coldVault: ColdVaultState | null,
+ *   coldVaultMap: ColdVaultMap,
+ *   report: Map<string, DraftReportEntry>,
+ *   counts: ModuleCounts,
+ *   selection: { matched: ModuleEntry[], matchedIds: Set<string> },
+ *   grouped: ProjectedModuleGroup[],
+ *   originalConfig: Record<string, boolean>,
+ *   query: string,
+ *   filter: ModuleFilter,
+ *   viewMode: "grouped" | "flat",
+ *   collapsedGroups: Set<string>,
+ *   starredCollapsed: boolean,
+ *   scope: GraphScope,
+ *   showIsolated: boolean,
+ *   selectedId: string | null,
+ *   hoveredId: string | null,
+ *   graphOpen: boolean,
+ *   graphGroupId: string | null,
+ *   graphReturnFocus: { trigger: Element | null, replacement: ZoneFocus | null } | null,
+ *   editable: boolean,
+ *   busy: boolean,
+ *   graph: GraphViewResult | null,
+ *   hiddenIsolated: number
+ * }} ModManagerState
+ * @typedef {{
+ *   id: string,
+ *   title?: string,
+ *   version?: string | null,
+ *   installed?: boolean,
+ *   missing?: boolean,
+ *   compatibility?: { minimum?: string | null, maximum?: string | null, verified?: string | null } | null,
+ *   active?: boolean
+ * }} RelationDisplayItem
+ */
+
 const SVG_NS = "http://www.w3.org/2000/svg";
 const ALWAYS_VISIBLE_FILTERS = new Set(["all", "active", "inactive"]);
+/** @type {Record<ModuleFilter, string>} */
 const FILTER_LABELS = {
   all: "Filter.All",
   active: "Filter.Active",
@@ -31,11 +148,37 @@ const FILTER_LABELS = {
   pending: "Filter.Pending"
 };
 
+/** @type {ModManagerApp | null} */
 let activeApp = null;
 
-const t = (key, data = {}) => game.i18n.format(`MODMANAGER.${key}`, data);
-const l = key => game.i18n.localize(`MODMANAGER.${key}`);
+/**
+ * @param {string} key
+ * @param {Record<string, unknown>} [data]
+ * @returns {string}
+ */
+const t = (key, data = {}) => {
+  if (typeof game === "undefined" || !game.i18n) return `MODMANAGER.${key}`;
+  /** @type {Record<string, string>} */
+  const formatted = {};
+  for (const [name, value] of Object.entries(data)) {
+    formatted[name] = value == null ? "" : String(value);
+  }
+  return game.i18n.format(`MODMANAGER.${key}`, formatted);
+};
 
+/**
+ * @param {string} key
+ * @returns {string}
+ */
+const l = key => (typeof game !== "undefined" ? game.i18n?.localize(`MODMANAGER.${key}`) : undefined) ?? `MODMANAGER.${key}`;
+
+/**
+ * @template {keyof HTMLElementTagNameMap} K
+ * @param {K} tag
+ * @param {string} [className]
+ * @param {string | number | null} [text]
+ * @returns {HTMLElementTagNameMap[K]}
+ */
 function element(tag, className = "", text = null) {
   const node = document.createElement(tag);
   if (className) node.className = className;
@@ -43,6 +186,10 @@ function element(tag, className = "", text = null) {
   return node;
 }
 
+/**
+ * @param {string} className
+ * @returns {HTMLElement}
+ */
 function icon(className) {
   const node = document.createElement("i");
   node.className = className;
@@ -50,12 +197,27 @@ function icon(className) {
   return node;
 }
 
+/**
+ * @param {HTMLElement} node
+ * @param {string} text
+ */
 function setTextTooltip(node, text) {
   node.dataset.tooltip = text;
   // Foundry treats data-tooltip as HTML unless the plain-text value is supplied.
   node.dataset.tooltipText = text;
 }
 
+/**
+ * @param {{
+ *   action?: string | null,
+ *   label?: string,
+ *   iconClass?: string | null,
+ *   className?: string,
+ *   tooltip?: string | null,
+ *   pressed?: boolean | null
+ * }} [options]
+ * @returns {HTMLButtonElement}
+ */
 function button({action = null, label = "", iconClass = null, className = "", tooltip = null, pressed = null} = {}) {
   const node = element("button", className);
   node.type = "button";
@@ -73,30 +235,57 @@ function button({action = null, label = "", iconClass = null, className = "", to
   return node;
 }
 
+/**
+ * @template {keyof SVGElementTagNameMap} K
+ * @param {K} tag
+ * @param {Record<string, string | number>} [attributes]
+ * @returns {SVGElementTagNameMap[K]}
+ */
 function svgElement(tag, attributes = {}) {
   const node = document.createElementNS(SVG_NS, tag);
   for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, String(value));
   return node;
 }
 
-function isEditableTarget(target) {
-  if (!target) return false;
-  const tag = target.tagName;
-  return target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(tag);
+/**
+ * @param {EventTarget | null | undefined} target
+ * @param {string} selector
+ * @returns {InteractiveElement | null}
+ */
+function closestInteractive(target, selector) {
+  const node = /** @type {(Element & { closest?: (sel: string) => Element | null }) | null | undefined} */ (target);
+  return /** @type {InteractiveElement | null} */ (node?.closest?.(selector) ?? null);
 }
 
+/**
+ * @param {EventTarget | null} target
+ * @returns {boolean}
+ */
+function isEditableTarget(target) {
+  if (!target || !("tagName" in target)) return false;
+  const el = /** @type {HTMLElement} */ (target);
+  return el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName);
+}
+
+/** @returns {boolean} */
 function prefersReducedMotion() {
   try {
-    return Boolean(globalThis.window?.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
+    return Boolean(typeof window !== "undefined" && window?.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
   } catch {
     return false;
   }
 }
 
+/**
+ * @param {string} id
+ * @returns {foundry.packages.Module | null}
+ */
 function findInstalledModule(id) {
-  const modules = globalThis.game?.modules;
+  const modules = /** @type {foundry.Game.ModuleCollection | Iterable<foundry.packages.Module> | undefined} */ (
+    typeof game !== "undefined" ? game?.modules : undefined
+  );
   if (!modules) return null;
-  if (typeof modules.get === "function") return modules.get(id) ?? null;
+  if ("get" in modules && typeof modules.get === "function") return modules.get(id) ?? null;
   if (Array.isArray(modules)) return modules.find(item => item?.id === id) ?? null;
   if (typeof modules[Symbol.iterator] === "function") {
     for (const item of modules) {
@@ -106,11 +295,15 @@ function findInstalledModule(id) {
   return null;
 }
 
+/** @returns {NonNullable<import("fvtt-types/configuration").ModuleConfig["cold-fish"]["api"]> | null} */
 function readColdVaultApi() {
-  const mod = findInstalledModule("cold-fish");
+  const mod = /** @type {(foundry.packages.Module & import("fvtt-types/configuration").ModuleConfig["cold-fish"]) | null} */ (
+    findInstalledModule("cold-fish")
+  );
   return mod?.active ? mod.api ?? null : null;
 }
 
+/** @returns {ColdVaultState | null} */
 function readColdVaultSync() {
   try {
     return readColdVaultApi()?.getSealedModules?.() ?? null;
@@ -119,6 +312,10 @@ function readColdVaultSync() {
   }
 }
 
+/**
+ * @param {ColdVaultState | null | undefined} coldVault
+ * @returns {string}
+ */
 function coldVaultSignature(coldVault) {
   if (!coldVault || typeof coldVault !== "object") return "";
   const modules = Array.isArray(coldVault.modules) ? coldVault.modules : [];
@@ -130,25 +327,45 @@ function coldVaultSignature(coldVault) {
   ]);
 }
 
+/**
+ * @param {{ packCount: number, entryCount: number }} sealed
+ * @param {boolean} active
+ * @returns {string}
+ */
 function coldVaultStatusTooltip(sealed, active) {
   const data = {packCount: sealed.packCount, entryCount: sealed.entryCount};
   return active ? t("Row.ColdVaultActive", data) : t("Row.ColdVaultSealed", data);
 }
 
+/**
+ * @param {number} count
+ * @param {string} oneKey
+ * @param {string} otherKey
+ * @param {Record<string, unknown>} [params]
+ * @returns {string}
+ */
 function plural(count, oneKey, otherKey, params = {}) {
   return t(count === 1 ? oneKey : otherKey, {count, ...params});
 }
 
+/**
+ * @param {unknown[]} values
+ * @returns {string}
+ */
 function listFormat(values) {
   const list = values.map(String);
   if (!list.length) return "";
   try {
-    return game.i18n.getListFormatter({type: "conjunction"}).format(list);
+    return (typeof game !== "undefined" ? game.i18n?.getListFormatter({type: "conjunction"}).format(list) : undefined) ?? list.join(", ");
   } catch {
     return list.join(", ");
   }
 }
 
+/**
+ * @param {CompatibilityRange | { minimum?: string | null, maximum?: string | null, verified?: string | null } | null | undefined} compatibility
+ * @returns {string}
+ */
 function compatibilityLabel(compatibility) {
   if (!compatibility) return "";
   const minimum = compatibility.minimum;
@@ -160,11 +377,15 @@ function compatibilityLabel(compatibility) {
   return "";
 }
 
+/**
+ * @param {ModuleIssue} issue
+ * @returns {string}
+ */
 function issueText(issue) {
   const params = issue.params ?? {};
   switch (issue.code) {
     case "systemUnsupported":
-      return t("Issue.SystemUnsupported", {systems: listFormat(params.systems ?? [])});
+      return t("Issue.SystemUnsupported", {systems: listFormat(Array.isArray(params.systems) ? params.systems : [])});
     case "systemVersion":
       return t("Issue.SystemVersion", {
         system: params.system || "?",
@@ -179,7 +400,7 @@ function issueText(issue) {
       return t("Issue.IncompatibleRequirement", {
         title: params.title ?? params.id ?? "?",
         version: params.version ?? "?",
-        range: compatibilityLabel(params) || "?"
+        range: compatibilityLabel(/** @type {{ minimum?: string | null, maximum?: string | null, verified?: string | null }} */ (params)) || "?"
       });
     case "inactiveRequirement":
       return t("Issue.InactiveRequirement", {title: params.title ?? params.id ?? "?"});
@@ -209,17 +430,24 @@ function issueText(issue) {
   }
 }
 
+/**
+ * @param {ModuleIssue} issue
+ * @returns {string}
+ */
 function issueWithModule(issue) {
   const message = issueText(issue);
   if (!issue.module) return message;
   return t("Issue.InModule", {module: issue.module.title, message});
 }
 
-/** Read and clamp the saved window geometry. Safe to call during option initialization. */
+/**
+ * Read and clamp the saved window geometry. Safe to call during option initialization.
+ * @returns {{ width: number, height: number, left: number, top: number } | null}
+ */
 function readSavedPosition() {
   let saved;
   try {
-    saved = game.settings.get(MODULE_ID, SETTINGS.POSITION);
+    saved = typeof game !== "undefined" ? game.settings?.get(MODULE_ID, SETTINGS.POSITION) : undefined;
   } catch {
     return null;
   }
@@ -239,13 +467,19 @@ function readSavedPosition() {
   };
 }
 
+const BaseApplicationV2 = /** @type {typeof foundry.applications.api.ApplicationV2} */ (
+  typeof foundry !== "undefined" && foundry?.applications?.api?.ApplicationV2
+    ? foundry.applications.api.ApplicationV2
+    : class {}
+);
+
 /**
  * The Mod Manager application.
  *
  * A compact dependency list and Starred shelf lead the workspace. Details and
  * the interactive dependency graph are available on demand.
  */
-export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
+export class ModManagerApp extends BaseApplicationV2 {
   static DEFAULT_OPTIONS = {
     id: "mod-manager-app",
     tag: "div",
@@ -260,54 +494,100 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
     position: {width: 1080, height: 760}
   };
 
+  /** @type {ModManagerState | null} */
   #state = null;
+  /** @type {ModManagerElements | null} */
   #els = null;
+  /** @type {ViewportTransform} */
   #view = {scale: 1, x: 0, y: 0};
+  /** @type {Map<string, PositionedNode> | null} */
   #positions = null;
+  /** @type {GraphBounds | null} */
   #bounds = null;
   #layoutSignature = "";
+  /** @type {GraphDragState | null} */
   #drag = null;
   #suppressGraphClick = false;
+  /** @type {((event: KeyboardEvent) => void) | null} */
   #boundKeydown = null;
+  /** @type {(() => void) | null} */
   #boundColdVaultChanged = null;
+  /** @type {ResizeObserver | null} */
   #resizeObserver = null;
-  #resizeTimer = null;
-  #positionTimer = null;
-  #arriveTimer = null;
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  #resizeTimer = undefined;
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  #positionTimer = undefined;
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  #arriveTimer = undefined;
 
-  /** @override */
-  _initializeApplicationOptions(options) {
-    options = super._initializeApplicationOptions(options);
-    const saved = readSavedPosition();
-    if (saved) options.position = {...options.position, ...saved};
-    options.position = {
-      ...options.position,
-      width: Math.min(options.position?.width ?? 1080, Math.max(760, window.innerWidth - 24)),
-      height: Math.min(options.position?.height ?? 760, Math.max(520, window.innerHeight - 24))
-    };
-    return options;
+  /** @returns {ModManagerState} */
+  #requireState() {
+    if (!this.#state) throw new Error("ModManagerApp state not initialized");
+    return this.#state;
   }
 
-  /** @override */
-  _renderHTML(_context, _options) {
+  /** @returns {ModManagerElements} */
+  #requireEls() {
+    if (!this.#els) throw new Error("ModManagerApp elements not initialized");
+    return this.#els;
+  }
+
+  /**
+   * @override
+   * @param {import("fvtt-types/utils").DeepPartial<foundry.applications.api.ApplicationV2.Configuration>} options
+   * @returns {foundry.applications.api.ApplicationV2.Configuration}
+   */
+  _initializeApplicationOptions(options) {
+    const initialized = super._initializeApplicationOptions(options);
+    const saved = readSavedPosition();
+    if (saved) initialized.position = {...initialized.position, ...saved};
+    const rawWidth = initialized.position?.width;
+    const rawHeight = initialized.position?.height;
+    const baseWidth = typeof rawWidth === "number" ? rawWidth : 1080;
+    const baseHeight = typeof rawHeight === "number" ? rawHeight : 760;
+    initialized.position = {
+      ...initialized.position,
+      width: Math.min(baseWidth, Math.max(760, window.innerWidth - 24)),
+      height: Math.min(baseHeight, Math.max(520, window.innerHeight - 24))
+    };
+    return initialized;
+  }
+
+  /**
+   * @override
+   * @param {foundry.applications.api.ApplicationV2.RenderContext} _context
+   * @param {import("fvtt-types/utils").DeepPartial<foundry.applications.api.ApplicationV2.RenderOptions>} _options
+   * @returns {Promise<HTMLDivElement>}
+   */
+  async _renderHTML(_context, _options) {
     if (!this.#state) this.#initState();
     const shell = this.#buildShell();
     this.#els = this.#collect(shell);
     return shell;
   }
 
-  /** @override */
+  /**
+   * @override
+   * @param {unknown} result
+   * @param {HTMLElement} content
+   * @param {import("fvtt-types/utils").DeepPartial<foundry.applications.api.ApplicationV2.RenderOptions>} _options
+   */
   _replaceHTML(result, content, _options) {
-    content.replaceChildren(result);
+    content.replaceChildren(/** @type {Node} */ (result));
   }
 
-  /** @override */
+  /**
+   * @override
+   * @param {import("fvtt-types/utils").DeepPartial<foundry.applications.api.ApplicationV2.RenderContext>} context
+   * @param {import("fvtt-types/utils").DeepPartial<foundry.applications.api.ApplicationV2.RenderOptions>} options
+   */
   async _onRender(context, options) {
     await super._onRender(context, options);
     if (activeApp && activeApp !== this) {
       if (activeApp.hasUnsavedChanges()) {
         activeApp.render({force: true});
-        activeApp.element?.querySelector(".mm-search input")?.focus();
+        /** @type {HTMLInputElement | null | undefined} */ (activeApp.element?.querySelector(".mm-search input"))?.focus();
         await this.close({allowUnsaved: true, animate: false});
         return;
       }
@@ -315,12 +595,13 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
     }
     activeApp = this;
     this.#els = this.#collect(this.element);
-    this.#els.search.value = this.#state.query;
-    this.#els.clear.hidden = !this.#state.query;
-    this.#els.kbdHint.hidden = Boolean(this.#state.query);
+    const state = this.#requireState();
+    this.#els.search.value = state.query;
+    this.#els.clear.hidden = !state.query;
+    this.#els.kbdHint.hidden = Boolean(state.query);
     this.#attachEvents();
     this.#refreshAll();
-    if (!this.#boundColdVaultChanged && globalThis.Hooks?.on) {
+    if (!this.#boundColdVaultChanged && typeof Hooks !== "undefined" && Hooks?.on) {
       this.#boundColdVaultChanged = () => {
         if (!this.rendered || !this.#state) return;
         const next = readColdVaultSync();
@@ -330,10 +611,10 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
         }
         this.#hydrateColdVault();
       };
-      globalThis.Hooks.on("coldFishSnapshotChanged", this.#boundColdVaultChanged);
+      Hooks.on("coldFishSnapshotChanged", this.#boundColdVaultChanged);
     }
     this.#hydrateColdVault();
-    if (this.#state.selectedId) this.#scrollListTo(this.#state.selectedId, {animate: false});
+    if (state.selectedId) this.#scrollListTo(state.selectedId, {animate: false});
     this.#observeResize();
   }
 
@@ -355,7 +636,11 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
     return Boolean(this.#state && diffDraft(this.#state.catalog, this.#state.draft).length);
   }
 
-  /** @override */
+  /**
+   * @override
+   * @param {import("fvtt-types/utils").DeepPartial<foundry.applications.api.ApplicationV2.ClosingOptions> & { allowUnsaved?: boolean }} [options]
+   * @returns {Promise<this>}
+   */
   async close(options = {}) {
     if (!options.allowUnsaved && this.#state && diffDraft(this.#state.catalog, this.#state.draft).length) {
       const proceed = await foundry.applications.api.DialogV2.confirm({
@@ -370,7 +655,10 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
     return super.close(options);
   }
 
-  /** @override */
+  /**
+   * @override
+   * @param {foundry.applications.api.ApplicationV2.Position} position
+   */
   _onPosition(position) {
     super._onPosition(position);
     const geometry = {
@@ -382,17 +670,21 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
     if (!Object.values(geometry).every(value => Number.isFinite(value))) return;
     clearTimeout(this.#positionTimer);
     this.#positionTimer = setTimeout(() => {
+      if (typeof game === "undefined" || !game.settings) return;
       game.settings.set(MODULE_ID, SETTINGS.POSITION, geometry).catch(error => {
         console.warn("mod-manager | Failed to save window position", error);
       });
     }, 350);
   }
 
-  /** @override */
+  /**
+   * @override
+   * @param {import("fvtt-types/utils").DeepPartial<foundry.applications.api.ApplicationV2.RenderOptions>} options
+   */
   _onClose(options) {
     super._onClose(options);
     if (this.#boundColdVaultChanged) {
-      globalThis.Hooks?.off?.("coldFishSnapshotChanged", this.#boundColdVaultChanged);
+      if (typeof Hooks !== "undefined") Hooks?.off?.("coldFishSnapshotChanged", this.#boundColdVaultChanged);
       this.#boundColdVaultChanged = null;
     }
     this.#resizeObserver?.disconnect();
@@ -400,7 +692,7 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
     clearTimeout(this.#resizeTimer);
     clearTimeout(this.#positionTimer);
     clearTimeout(this.#arriveTimer);
-    this.#arriveTimer = null;
+    this.#arriveTimer = undefined;
     if (this.#boundKeydown) document.removeEventListener("keydown", this.#boundKeydown, true);
     this.#boundKeydown = null;
     if (activeApp === this) activeApp = null;
@@ -410,15 +702,18 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
   /*  State                                       */
   /* -------------------------------------------- */
 
+  /** @returns {Record<string, boolean>} */
   #readConfigured() {
-    const value = game.settings.get("core", "moduleConfiguration");
+    const value = typeof game !== "undefined" ? game.settings?.get("core", "moduleConfiguration") : undefined;
     return value && typeof value === "object" ? {...value} : {};
   }
 
+  /** @returns {Set<string>} */
   #readPinned() {
+    /** @type {unknown} */
     let pinned;
     try {
-      pinned = game.settings.get(MODULE_ID, SETTINGS.PINNED);
+      pinned = typeof game !== "undefined" ? game.settings?.get(MODULE_ID, SETTINGS.PINNED) : [];
     } catch {
       pinned = [];
     }
@@ -428,11 +723,11 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
   #initState() {
     const configured = this.#readConfigured();
     const catalog = buildCatalog({
-      modules: game.modules,
-      system: game.system,
-      world: game.world,
+      modules: typeof game !== "undefined" ? game.modules : [],
+      system: typeof game !== "undefined" ? game.system : null,
+      world: typeof game !== "undefined" ? game.world : null,
       configured,
-      locale: game.i18n.lang
+      locale: (typeof game !== "undefined" ? game.i18n?.lang : undefined) ?? "en"
     });
     const draft = createDraft(catalog);
     const pinned = this.#readPinned();
@@ -463,7 +758,7 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
       graphOpen: false,
       graphGroupId: null,
       graphReturnFocus: null,
-      editable: game.user.can("SETTINGS_MODIFY"),
+      editable: Boolean(typeof game !== "undefined" ? game.user?.can("SETTINGS_MODIFY") : false),
       busy: false,
       graph: null,
       hiddenIsolated: 0
@@ -574,77 +869,83 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
     return shell;
   }
 
+  /**
+   * @param {HTMLElement} root
+   * @returns {ModManagerElements}
+   */
   #collect(root) {
-    const shell = root.querySelector(".mm-shell") ?? root;
+    const shell = /** @type {HTMLElement} */ (root.querySelector(".mm-shell") ?? root);
     return {
       shell,
-      search: shell.querySelector(".mm-search input"),
-      kbdHint: shell.querySelector(".mm-kbd"),
-      clear: shell.querySelector(".mm-search__clear"),
-      filters: shell.querySelector(".mm-filters"),
-      viewGrouped: shell.querySelector('[data-action="view-grouped"]'),
-      viewFlat: shell.querySelector('[data-action="view-flat"]'),
-      collapseAll: shell.querySelector('[data-action="toggle-collapse-all"]'),
-      workspace: shell.querySelector(".mm-workspace"),
-      main: shell.querySelector(".mm-main"),
-      starred: shell.querySelector(".mm-starred"),
-      starredCount: shell.querySelector(".mm-starred__count"),
-      starredToggle: shell.querySelector(".mm-starred__toggle"),
-      starredGrid: shell.querySelector(".mm-starred-grid"),
-      catalog: shell.querySelector(".mm-catalog"),
-      groups: shell.querySelector(".mm-groups"),
-      flatList: shell.querySelector(".mm-list--flat"),
-      listEmpty: shell.querySelector(".mm-list-empty"),
-      details: shell.querySelector(".mm-details"),
-      statusText: shell.querySelector(".mm-status-text"),
-      statusDot: shell.querySelector(".mm-status-dot"),
-      save: shell.querySelector('[data-action="save"]'),
-      discard: shell.querySelector('[data-action="discard"]'),
-      reload: shell.querySelector('[data-action="reload"]'),
-      graphOverlay: shell.querySelector(".mm-graph-overlay"),
-      mapStats: shell.querySelector(".mm-map-stats"),
-      mapCanvas: shell.querySelector(".mm-map-canvas"),
-      graph: shell.querySelector(".mm-graph"),
-      mapEmpty: shell.querySelector(".mm-map-empty"),
-      mapNote: shell.querySelector(".mm-map-note"),
-      graphSelection: shell.querySelector(".mm-graph-selection")
+      search: /** @type {HTMLInputElement} */ (shell.querySelector(".mm-search input")),
+      kbdHint: /** @type {HTMLElement} */ (shell.querySelector(".mm-kbd")),
+      clear: /** @type {HTMLButtonElement} */ (shell.querySelector(".mm-search__clear")),
+      filters: /** @type {HTMLElement} */ (shell.querySelector(".mm-filters")),
+      viewGrouped: /** @type {HTMLButtonElement} */ (shell.querySelector('[data-action="view-grouped"]')),
+      viewFlat: /** @type {HTMLButtonElement} */ (shell.querySelector('[data-action="view-flat"]')),
+      collapseAll: /** @type {HTMLButtonElement} */ (shell.querySelector('[data-action="toggle-collapse-all"]')),
+      workspace: /** @type {HTMLElement} */ (shell.querySelector(".mm-workspace")),
+      main: /** @type {HTMLElement} */ (shell.querySelector(".mm-main")),
+      starred: /** @type {HTMLElement} */ (shell.querySelector(".mm-starred")),
+      starredCount: /** @type {HTMLElement} */ (shell.querySelector(".mm-starred__count")),
+      starredToggle: /** @type {HTMLButtonElement} */ (shell.querySelector(".mm-starred__toggle")),
+      starredGrid: /** @type {HTMLElement} */ (shell.querySelector(".mm-starred-grid")),
+      catalog: /** @type {HTMLElement} */ (shell.querySelector(".mm-catalog")),
+      groups: /** @type {HTMLElement} */ (shell.querySelector(".mm-groups")),
+      flatList: /** @type {HTMLUListElement} */ (shell.querySelector(".mm-list--flat")),
+      listEmpty: /** @type {HTMLElement} */ (shell.querySelector(".mm-list-empty")),
+      details: /** @type {HTMLElement | null} */ (shell.querySelector(".mm-details")),
+      statusText: /** @type {HTMLElement} */ (shell.querySelector(".mm-status-text")),
+      statusDot: /** @type {HTMLElement} */ (shell.querySelector(".mm-status-dot")),
+      save: /** @type {HTMLButtonElement} */ (shell.querySelector('[data-action="save"]')),
+      discard: /** @type {HTMLButtonElement} */ (shell.querySelector('[data-action="discard"]')),
+      reload: /** @type {HTMLButtonElement} */ (shell.querySelector('[data-action="reload"]')),
+      graphOverlay: /** @type {HTMLElement} */ (shell.querySelector(".mm-graph-overlay")),
+      mapStats: /** @type {HTMLElement} */ (shell.querySelector(".mm-map-stats")),
+      mapCanvas: /** @type {HTMLElement} */ (shell.querySelector(".mm-map-canvas")),
+      graph: /** @type {SVGSVGElement} */ (shell.querySelector(".mm-graph")),
+      mapEmpty: /** @type {HTMLElement} */ (shell.querySelector(".mm-map-empty")),
+      mapNote: /** @type {HTMLElement} */ (shell.querySelector(".mm-map-note")),
+      graphSelection: /** @type {HTMLElement} */ (shell.querySelector(".mm-graph-selection")),
+      viewport: null
     };
   }
 
   #attachEvents() {
-    const els = this.#els;
+    const state = this.#requireState();
+    const els = this.#requireEls();
     els.search.addEventListener("input", () => {
-      this.#state.query = els.search.value;
-      els.clear.hidden = !this.#state.query;
-      els.kbdHint.hidden = Boolean(this.#state.query);
+      state.query = els.search.value;
+      els.clear.hidden = !state.query;
+      els.kbdHint.hidden = Boolean(state.query);
       this.#refreshResults();
     });
     els.filters.addEventListener("click", event => {
-      const target = event.target.closest("[data-filter]");
+      const target = closestInteractive(event.target, "[data-filter]");
       if (!target) return;
       event.preventDefault();
-      this.#state.filter = target.dataset.filter;
+      state.filter = /** @type {ModuleFilter} */ (target.dataset.filter ?? "all");
       this.#refreshResults();
-      this.#els.filters.querySelector(`[data-filter="${this.#state.filter}"]`)?.focus({preventScroll: true});
+      /** @type {HTMLElement | null} */ (els.filters.querySelector(`[data-filter="${state.filter}"]`))?.focus({preventScroll: true});
     });
     els.shell.addEventListener("change", event => {
-      const input = event.target.closest('input[data-action="toggle-module"]');
-      if (input) {
+      const input = /** @type {HTMLInputElement | null} */ (closestInteractive(event.target, 'input[data-action="toggle-module"]'));
+      if (input?.dataset.nodeId) {
         const control = input.dataset.control ?? "switch";
         this.#requestToggle(input.dataset.nodeId, input.checked, control);
       }
     });
     els.shell.addEventListener("click", event => {
       if (event.defaultPrevented) return;
-      const actionTarget = event.target.closest("[data-action]");
+      const actionTarget = closestInteractive(event.target, "[data-action]");
       if (actionTarget && actionTarget.dataset.action === "toggle-module") return;
       if (actionTarget) {
-        const action = actionTarget.dataset.action;
+        const action = actionTarget.dataset.action ?? "";
         if (action === "toggle-pin") {
           event.preventDefault();
           event.stopPropagation();
           const control = actionTarget.dataset.control ?? "pin";
-          this.#togglePin(actionTarget.dataset.nodeId ?? actionTarget.closest("[data-node-id]")?.dataset.nodeId, control);
+          this.#togglePin(actionTarget.dataset.nodeId ?? closestInteractive(actionTarget, "[data-node-id]")?.dataset.nodeId, control);
           return;
         }
         event.preventDefault();
@@ -652,19 +953,20 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
         void this.#handleAction(action, actionTarget);
         return;
       }
-      if (event.target.closest(".mm-row__switch, .mm-details-switch")) return;
-      const node = event.target.closest("[data-node-id]");
-      if (node && !els.graphOverlay.contains(node)) {
-        const anchor = node.closest(".mm-row");
+      if (closestInteractive(event.target, ".mm-row__switch, .mm-details-switch")) return;
+      const node = closestInteractive(event.target, "[data-node-id]");
+      if (node && !els.graphOverlay.contains(node) && node.dataset.nodeId) {
+        const anchor = closestInteractive(node, ".mm-row");
         this.#select(node.dataset.nodeId, {scroll: false, anchor});
       }
     });
     els.shell.addEventListener("keydown", event => {
       if (event.key !== "Enter" && event.key !== " ") return;
-      const node = event.target.closest("[data-node-id]");
-      if (!node || els.graphOverlay.contains(node) || event.target.closest("button, input, select, textarea")) return;
+      const node = closestInteractive(event.target, "[data-node-id]");
+      if (!node || els.graphOverlay.contains(node) || closestInteractive(event.target, "button, input, select, textarea")) return;
+      if (!node.dataset.nodeId) return;
       event.preventDefault();
-      const anchor = node.closest(".mm-row");
+      const anchor = closestInteractive(node, ".mm-row");
       this.#select(node.dataset.nodeId, {scroll: false, anchor});
     });
     this.#attachGraphEvents();
@@ -674,69 +976,76 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
   }
 
   #attachGraphEvents() {
-    const canvas = this.#els.mapCanvas;
+    const state = this.#requireState();
+    const els = this.#requireEls();
+    const canvas = els.mapCanvas;
     canvas.addEventListener("wheel", event => this.#onGraphWheel(event), {passive: false});
     canvas.addEventListener("pointerdown", event => this.#onGraphPointerDown(event));
     canvas.addEventListener("pointermove", event => this.#onGraphPointerMove(event));
     canvas.addEventListener("pointerup", event => this.#onGraphPointerUp(event));
     canvas.addEventListener("pointercancel", event => this.#onGraphPointerUp(event));
     canvas.addEventListener("click", event => {
-      if (event.target.closest?.(".mm-graph-selection, .mm-map-empty, button, input, label")) return;
+      if (closestInteractive(event.target, ".mm-graph-selection, .mm-map-empty, button, input, label")) return;
       if (this.#suppressGraphClick) {
         this.#suppressGraphClick = false;
         return;
       }
-      const node = event.target.closest("[data-node-id]");
-      if (node) this.#select(node.dataset.nodeId, {scroll: false});
+      const node = closestInteractive(event.target, "[data-node-id]");
+      if (node?.dataset.nodeId) this.#select(node.dataset.nodeId, {scroll: false});
     });
     canvas.addEventListener("keydown", event => this.#onGraphKeyDown(event));
     canvas.addEventListener("pointerover", event => {
-      const node = event.target.closest?.("[data-node-id]");
-      if (!node || this.#els.graphSelection.contains(node)) return;
-      if (this.#state.hoveredId !== node.dataset.nodeId) {
-        this.#state.hoveredId = node.dataset.nodeId;
+      const node = closestInteractive(event.target, "[data-node-id]");
+      if (!node || els.graphSelection.contains(node) || !node.dataset.nodeId) return;
+      if (state.hoveredId !== node.dataset.nodeId) {
+        state.hoveredId = node.dataset.nodeId;
         this.#applyGraphHighlight();
       }
     });
     canvas.addEventListener("pointerout", event => {
-      const node = event.target.closest?.("[data-node-id]");
-      if (!node || this.#els.graphSelection.contains(node)) return;
-      if (event.relatedTarget && node.contains(event.relatedTarget)) return;
-      if (this.#state.hoveredId === node.dataset.nodeId) {
-        this.#state.hoveredId = null;
+      const node = closestInteractive(event.target, "[data-node-id]");
+      if (!node || els.graphSelection.contains(node)) return;
+      if (event.relatedTarget && node.contains(/** @type {Node} */ (event.relatedTarget))) return;
+      if (state.hoveredId === node.dataset.nodeId) {
+        state.hoveredId = null;
         this.#applyGraphHighlight();
       }
     });
   }
 
   #observeResize() {
+    const state = this.#requireState();
+    const els = this.#requireEls();
     this.#resizeObserver?.disconnect();
     if (typeof ResizeObserver === "undefined") return;
     this.#resizeObserver = new ResizeObserver(() => {
-      if (!this.#state.graphOpen) return;
+      if (!state.graphOpen) return;
       clearTimeout(this.#resizeTimer);
       this.#resizeTimer = setTimeout(() => {
-        if (!this.#state.graphOpen) return;
+        if (!state.graphOpen) return;
         this.#refreshGraph();
         this.#fitGraph();
       }, 120);
     });
-    this.#resizeObserver.observe(this.#els.mapCanvas);
+    this.#resizeObserver.observe(els.mapCanvas);
   }
 
+  /** @param {KeyboardEvent} event */
   #onDocumentKeydown(event) {
     if (event.defaultPrevented) return;
+    const state = this.#requireState();
+    const els = this.#requireEls();
     const active = document.activeElement;
     if (event.key === "Escape") {
-      const targetWindow = event.target?.closest?.(".application, .app.dialog, dialog");
+      const targetWindow = closestInteractive(event.target, ".application, .app.dialog, dialog");
       if (targetWindow && targetWindow !== this.element) return;
-      const {graphOpen, selectedId, query} = this.#state;
-      const clearQuery = active === this.#els.search && Boolean(query);
-      const closeDetails = Boolean(selectedId) && this.element?.contains(active);
+      const {graphOpen, selectedId, query} = state;
+      const clearQuery = active === els.search && Boolean(query);
+      const closeDetails = Boolean(selectedId) && Boolean(this.element?.contains(active));
       if (!graphOpen && !clearQuery && !closeDetails) return;
       // Native modal dialogs use the top layer; other Foundry dialogs use an inline z-index.
       const dialogAbove = Array.from(document.querySelectorAll("dialog[open], .app.dialog:not([hidden])")).some(dialog =>
-        dialog.matches(":modal") || Number(dialog.style.zIndex) > Number(this.element.style.zIndex)
+        dialog.matches(":modal") || Number(/** @type {HTMLElement} */ (dialog).style?.zIndex ?? "") > Number(this.element?.style?.zIndex ?? "")
       );
       if (dialogAbove) return;
       event.preventDefault();
@@ -746,15 +1055,20 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
       else this.#closeDetails();
       return;
     }
-    if (this.#state.graphOpen) return;
+    if (state.graphOpen) return;
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.key !== "/" || isEditableTarget(event.target)) return;
     if (active !== document.body && !this.element?.contains(active)) return;
     event.preventDefault();
-    this.#els.search.focus();
+    els.search.focus();
   }
 
+  /**
+   * @param {string} action
+   * @param {InteractiveElement} target
+   */
   async #handleAction(action, target) {
+    const state = this.#requireState();
     switch (action) {
       case "clear-search":
         this.#clearSearch();
@@ -763,15 +1077,15 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
         this.#resetFilters();
         break;
       case "view-grouped":
-        if (this.#state.viewMode !== "grouped") {
-          this.#state.viewMode = "grouped";
+        if (state.viewMode !== "grouped") {
+          state.viewMode = "grouped";
           this.#renderViewControls();
           this.#renderCatalog();
         }
         break;
       case "view-flat":
-        if (this.#state.viewMode !== "flat") {
-          this.#state.viewMode = "flat";
+        if (state.viewMode !== "flat") {
+          state.viewMode = "flat";
           this.#renderViewControls();
           this.#renderCatalog();
         }
@@ -783,14 +1097,15 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
         this.#toggleGroup(target.dataset.groupId);
         break;
       case "toggle-starred":
-        this.#state.starredCollapsed = !this.#state.starredCollapsed;
+        state.starredCollapsed = !state.starredCollapsed;
         this.#renderStarred();
         break;
       case "focus-group":
         this.#focusGroup(target.dataset.groupId);
         break;
       case "open-graph": {
-        const {catalog, selectedId, pinned} = this.#state;
+        const {catalog, selectedId, pinned} = state;
+        /** @type {GraphScope} */
         let scope = "all";
         let targetId = selectedId;
         if (selectedId) {
@@ -809,18 +1124,18 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
         this.#openGraph({scope: "pinned", groupId: null, triggerEl: target});
         break;
       case "open-graph-group": {
-        const groupId = target.dataset.groupId;
-        const group = this.#state.catalog.groups.find(item => item.id === groupId);
+        const groupId = target.dataset.groupId ?? null;
+        const group = state.catalog.groups.find(item => item.id === groupId);
         if (!group) break;
-        const targetId = group.memberIds.has(this.#state.selectedId)
-          ? this.#state.selectedId
+        const targetId = state.selectedId && group.memberIds.has(state.selectedId)
+          ? state.selectedId
           : (group.anchorIds[0] ?? group.items[0]?.id ?? null);
         this.#openGraph({scope: "group", groupId, selectedId: targetId, triggerEl: target});
         break;
       }
       case "open-graph-module": {
-        const id = target.dataset.nodeId;
-        const groupId = this.#state.catalog.moduleGroupId?.get(id) ?? null;
+        const id = target.dataset.nodeId ?? null;
+        const groupId = id ? (state.catalog.moduleGroupId?.get(id) ?? null) : null;
         this.#openGraph({scope: "focus", selectedId: id, groupId, triggerEl: target});
         break;
       }
@@ -828,36 +1143,36 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
         this.#closeGraph();
         break;
       case "scope-group":
-        if (this.#state.graphGroupId) {
-          this.#state.scope = "group";
+        if (state.graphGroupId) {
+          state.scope = "group";
           this.#refreshGraph();
           this.#renderGraphSelection();
           this.#syncGraphControls();
         }
         break;
       case "scope-all":
-        this.#state.scope = "all";
+        state.scope = "all";
         this.#refreshGraph();
         this.#renderGraphSelection();
         this.#syncGraphControls();
         break;
       case "scope-focus": {
-        this.#state.scope = "focus";
-        if (!this.#state.selectedId || !this.#state.catalog.entries.has(this.#state.selectedId)) {
-          const focus = pickFocusEntry(this.#state.catalog, this.#state.pinned);
-          if (focus) this.#state.selectedId = focus.id;
+        state.scope = "focus";
+        if (!state.selectedId || !state.catalog.entries.has(state.selectedId)) {
+          const focus = pickFocusEntry(state.catalog, state.pinned);
+          if (focus) state.selectedId = focus.id;
         }
         this.#refreshAll();
         break;
       }
       case "scope-pinned":
-        this.#state.scope = "pinned";
+        state.scope = "pinned";
         this.#refreshGraph();
         this.#renderGraphSelection();
         this.#syncGraphControls();
         break;
       case "toggle-isolated":
-        this.#state.showIsolated = !this.#state.showIsolated;
+        state.showIsolated = !state.showIsolated;
         this.#refreshGraph();
         this.#syncGraphControls();
         break;
@@ -877,15 +1192,15 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
         this.#refreshGraph();
         break;
       case "focus-selection":
-        if (this.#state.selectedId) {
-          this.#state.scope = "focus";
+        if (state.selectedId) {
+          state.scope = "focus";
           this.#refreshGraph();
           this.#renderGraphSelection();
           this.#syncGraphControls();
         }
         break;
       case "locate-selection": {
-        const id = this.#state.selectedId;
+        const id = state.selectedId;
         this.#closeGraph();
         if (id) this.#select(id, {expandGroup: true, scroll: true, animate: true, pulse: true});
         break;
@@ -906,7 +1221,9 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
         this.#closeDetails();
         break;
       case "select-module":
-        this.#select(target.dataset.nodeId, {expandGroup: true, scroll: true, animate: true, pulse: true});
+        if (target.dataset.nodeId) {
+          this.#select(target.dataset.nodeId, {expandGroup: true, scroll: true, animate: true, pulse: true});
+        }
         break;
       default:
         break;
@@ -914,56 +1231,66 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
   }
 
   #clearSearch() {
-    this.#state.query = "";
-    this.#els.search.value = "";
-    this.#els.clear.hidden = true;
-    this.#els.kbdHint.hidden = false;
+    const state = this.#requireState();
+    const els = this.#requireEls();
+    state.query = "";
+    els.search.value = "";
+    els.clear.hidden = true;
+    els.kbdHint.hidden = false;
     this.#refreshResults();
-    this.#els.search.focus();
+    els.search.focus();
   }
 
   #resetFilters() {
-    this.#state.filter = "all";
+    this.#requireState().filter = "all";
     this.#clearSearch();
   }
 
   #isFiltered() {
-    return Boolean(this.#state.query.trim() || this.#state.filter !== "all");
+    const state = this.#requireState();
+    return Boolean(state.query.trim() || state.filter !== "all");
   }
 
+  /** @param {string | undefined} groupId */
   #toggleGroup(groupId) {
     if (!groupId) return;
+    const state = this.#requireState();
+    const els = this.#requireEls();
     if (this.#isFiltered()) return;
-    if (this.#state.collapsedGroups.has(groupId)) this.#state.collapsedGroups.delete(groupId);
-    else this.#state.collapsedGroups.add(groupId);
+    if (state.collapsedGroups.has(groupId)) state.collapsedGroups.delete(groupId);
+    else state.collapsedGroups.add(groupId);
     this.#renderViewControls();
     this.#renderCatalog();
-    this.#els.groups.querySelector(`[data-group-id="${CSS.escape(groupId)}"] [data-action="toggle-group"]`)?.focus({preventScroll: true});
+    /** @type {HTMLElement | null} */ (els.groups.querySelector(`[data-group-id="${CSS.escape(groupId)}"] [data-action="toggle-group"]`))?.focus({preventScroll: true});
   }
 
   #toggleCollapseAll() {
-    if (this.#isFiltered() || this.#state.viewMode !== "grouped") return;
-    const ids = this.#state.grouped.map(group => group.id);
-    const allCollapsed = ids.length > 0 && ids.every(id => this.#state.collapsedGroups.has(id));
+    const state = this.#requireState();
+    if (this.#isFiltered() || state.viewMode !== "grouped") return;
+    const ids = state.grouped.map(group => group.id);
+    const allCollapsed = ids.length > 0 && ids.every(id => state.collapsedGroups.has(id));
     if (allCollapsed) {
-      this.#state.collapsedGroups.clear();
+      state.collapsedGroups.clear();
     } else {
-      for (const id of ids) this.#state.collapsedGroups.add(id);
+      for (const id of ids) state.collapsedGroups.add(id);
     }
     this.#renderViewControls();
     this.#renderCatalog();
   }
 
+  /** @param {string | undefined} groupId */
   #focusGroup(groupId) {
     if (!groupId) return;
-    const needsRender = this.#state.viewMode !== "grouped" || this.#state.collapsedGroups.has(groupId);
-    this.#state.viewMode = "grouped";
-    this.#state.collapsedGroups.delete(groupId);
+    const state = this.#requireState();
+    const els = this.#requireEls();
+    const needsRender = state.viewMode !== "grouped" || state.collapsedGroups.has(groupId);
+    state.viewMode = "grouped";
+    state.collapsedGroups.delete(groupId);
     if (needsRender) {
       this.#renderViewControls();
       this.#renderCatalog();
     }
-    const card = this.#els.groups.querySelector(`[data-group-id="${CSS.escape(groupId)}"]`);
+    const card = /** @type {HTMLElement | null} */ (els.groups.querySelector(`[data-group-id="${CSS.escape(groupId)}"]`));
     this.#scrollGroupIntoView(card, {animate: true});
   }
 
@@ -972,7 +1299,7 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
   /* -------------------------------------------- */
 
   #refreshAll() {
-    const state = this.#state;
+    const state = this.#requireState();
     state.coldVaultMap = isColdVaultEffective(state.catalog, state.draft)
       ? normalizeColdVault(state.coldVault)
       : new Map();
@@ -1009,9 +1336,11 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
   }
 
   #renderFilters() {
-    const {counts, filter} = this.#state;
-    const focusWasInside = this.#els.filters.contains(document.activeElement);
-    const filters = this.#els.filters;
+    const state = this.#requireState();
+    const els = this.#requireEls();
+    const {counts, filter} = state;
+    const focusWasInside = els.filters.contains(document.activeElement);
+    const filters = els.filters;
     filters.replaceChildren();
     for (const key of MODULE_FILTERS) {
       const count = key === "all" ? counts.total : counts[key];
@@ -1025,25 +1354,30 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
       node.append(element("span", "mm-filter__count", count));
       filters.append(node);
     }
-    if (focusWasInside) filters.querySelector('[aria-pressed="true"]')?.focus({preventScroll: true});
+    if (focusWasInside) {
+      /** @type {HTMLElement | null} */ (filters.querySelector('[aria-pressed="true"]'))?.focus({preventScroll: true});
+    }
   }
 
   #renderViewControls() {
-    const grouped = this.#state.viewMode === "grouped";
-    this.#els.viewGrouped.classList.toggle("is-active", grouped);
-    this.#els.viewGrouped.setAttribute("aria-pressed", String(grouped));
-    this.#els.viewFlat.classList.toggle("is-active", !grouped);
-    this.#els.viewFlat.setAttribute("aria-pressed", String(!grouped));
+    const state = this.#requireState();
+    const els = this.#requireEls();
+    const grouped = state.viewMode === "grouped";
+    els.viewGrouped.classList.toggle("is-active", grouped);
+    els.viewGrouped.setAttribute("aria-pressed", String(grouped));
+    els.viewFlat.classList.toggle("is-active", !grouped);
+    els.viewFlat.setAttribute("aria-pressed", String(!grouped));
 
-    const canCollapse = grouped && !this.#isFiltered() && this.#state.grouped.length > 0;
-    const collapseAll = this.#els.collapseAll;
+    const canCollapse = grouped && !this.#isFiltered() && state.grouped.length > 0;
+    const collapseAll = els.collapseAll;
     collapseAll.hidden = !canCollapse;
     if (canCollapse) {
-      const allCollapsed = this.#state.grouped.every(group => this.#state.collapsedGroups.has(group.id));
+      const allCollapsed = state.grouped.every(group => state.collapsedGroups.has(group.id));
       const label = allCollapsed ? l("Groups.ExpandAll") : l("Groups.CollapseAll");
       collapseAll.setAttribute("aria-label", label);
       collapseAll.dataset.tooltip = label;
-      collapseAll.querySelector("i").className = allCollapsed ? "fa-solid fa-angles-down" : "fa-solid fa-angles-up";
+      const glyph = collapseAll.querySelector("i");
+      if (glyph) glyph.className = allCollapsed ? "fa-solid fa-angles-down" : "fa-solid fa-angles-up";
     }
   }
 
@@ -1051,33 +1385,48 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
   /*  Starred shelf                               */
   /* -------------------------------------------- */
 
+  /**
+   * @param {HTMLElement | null | undefined} container
+   * @param {Element | null} [active]
+   * @returns {ZoneFocus | null}
+   */
   #captureZoneFocus(container, active = document.activeElement) {
     if (!active || !container?.contains(active)) return null;
-    const control = active.dataset.control;
-    const id = active.dataset.nodeId ?? active.closest("[data-node-id]")?.dataset.nodeId;
-    const groupId = active.dataset.groupId ?? active.closest("[data-group-id]")?.dataset.groupId;
+    const activeEl = /** @type {InteractiveElement} */ (active);
+    const control = activeEl.dataset?.control;
+    const id = activeEl.dataset?.nodeId ?? closestInteractive(activeEl, "[data-node-id]")?.dataset.nodeId;
+    const groupId = activeEl.dataset?.groupId ?? closestInteractive(activeEl, "[data-group-id]")?.dataset.groupId;
     return control ? {control, id: id ?? null, groupId: groupId ?? null} : null;
   }
 
+  /**
+   * @param {HTMLElement | null | undefined} container
+   * @param {ZoneFocus | null | undefined} focus
+   * @returns {boolean}
+   */
   #restoreZoneFocus(container, focus) {
     if (!container || !focus || (!focus.id && !focus.groupId)) return false;
     const key = focus.id ? "node" : "group";
-    const id = CSS.escape(focus.id ?? focus.groupId);
-    const target = container.querySelector(`[data-${key}-id="${id}"][data-control="${CSS.escape(focus.control)}"]`);
+    const id = CSS.escape(focus.id ?? focus.groupId ?? "");
+    const target = /** @type {InteractiveElement | null} */ (
+      container.querySelector(`[data-${key}-id="${id}"][data-control="${CSS.escape(focus.control)}"]`)
+    );
     target?.focus({preventScroll: true});
     return Boolean(target && target === document.activeElement);
   }
 
   #renderStarred() {
-    const {catalog, pinned, draft, report, filter, starredCollapsed, selectedId} = this.#state;
-    const focus = this.#captureZoneFocus(this.#els.starred);
-    const section = this.#els.starred;
-    const grid = this.#els.starredGrid;
+    const state = this.#requireState();
+    const els = this.#requireEls();
+    const {catalog, pinned, draft, report, filter, starredCollapsed, selectedId} = state;
+    const focus = this.#captureZoneFocus(els.starred);
+    const section = els.starred;
+    const grid = els.starredGrid;
     grid.replaceChildren();
 
     const entries = [...pinned]
       .map(id => catalog.entries.get(id))
-      .filter(Boolean)
+      .filter(/** @returns {entry is ModuleEntry} */ entry => Boolean(entry))
       .sort((a, b) => a.title.localeCompare(b.title, catalog.locale));
 
     if (!entries.length || filter === "pinned") {
@@ -1088,10 +1437,11 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
     section.hidden = false;
     section.classList.toggle("is-collapsed", starredCollapsed);
     grid.hidden = starredCollapsed;
-    this.#els.starredToggle.setAttribute("aria-expanded", String(!starredCollapsed));
-    this.#els.starredToggle.querySelector("i").className = starredCollapsed ? "fa-solid fa-chevron-right" : "fa-solid fa-chevron-down";
+    els.starredToggle.setAttribute("aria-expanded", String(!starredCollapsed));
+    const toggleIcon = els.starredToggle.querySelector("i");
+    if (toggleIcon) toggleIcon.className = starredCollapsed ? "fa-solid fa-chevron-right" : "fa-solid fa-chevron-down";
 
-    this.#els.starredCount.textContent = String(entries.length);
+    els.starredCount.textContent = String(entries.length);
 
     if (starredCollapsed) return;
 
@@ -1122,25 +1472,33 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
   /*  Grouped & Flat Catalog                      */
   /* -------------------------------------------- */
 
+  /** @param {string} id */
   #groupForModule(id) {
-    const groupId = this.#state.catalog.moduleGroupId?.get(id);
+    const state = this.#requireState();
+    const groupId = state.catalog.moduleGroupId?.get(id);
     if (!groupId) return null;
-    return this.#state.catalog.groups.find(group => group.id === groupId) ?? null;
+    return state.catalog.groups.find(group => group.id === groupId) ?? null;
   }
 
+  /**
+   * @param {ProjectedModuleGroup | import('../../types/catalog.d.ts').ModuleGroup | null | undefined} group
+   * @returns {string}
+   */
   #groupDisplayTitle(group) {
     if (!group) return "";
     if (group.kind === "libraries") return l("Groups.LibrariesTitle");
     if (group.kind === "standalone") return l("Groups.StandaloneTitle");
-    return group.title;
+    return group.title ?? "";
   }
 
   #renderCatalog() {
-    const {viewMode, selection, grouped, pinned, filter} = this.#state;
-    const focus = this.#captureZoneFocus(this.#els.catalog);
-    const groupsEl = this.#els.groups;
-    const flatEl = this.#els.flatList;
-    const emptyEl = this.#els.listEmpty;
+    const state = this.#requireState();
+    const els = this.#requireEls();
+    const {viewMode, selection, grouped, pinned, filter} = state;
+    const focus = this.#captureZoneFocus(els.catalog);
+    const groupsEl = els.groups;
+    const flatEl = els.flatList;
+    const emptyEl = els.listEmpty;
 
     groupsEl.replaceChildren();
     flatEl.replaceChildren();
@@ -1190,8 +1548,14 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
     }
   }
 
+  /**
+   * @param {ProjectedModuleGroup} group
+   * @param {{ groupId: string | undefined, upstream: Set<string>, downstream: Set<string> | undefined } | null} relations
+   * @returns {HTMLElement}
+   */
   #buildGroupCard(group, relations) {
-    const {catalog, collapsedGroups} = this.#state;
+    const state = this.#requireState();
+    const {catalog, collapsedGroups} = state;
     const isFiltered = this.#isFiltered();
     const isCollapsed = !isFiltered && collapsedGroups.has(group.id);
     const title = this.#groupDisplayTitle(group);
@@ -1289,8 +1653,16 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
     return section;
   }
 
+  /**
+   * @param {ModuleEntry} entry
+   * @param {{
+   *   item?: ProjectedGroupItem | null,
+   *   relations?: { groupId: string | undefined, upstream: Set<string>, downstream: Set<string> | undefined } | null
+   * }} [options]
+   * @returns {HTMLLIElement}
+   */
   #buildRow(entry, {item = null, relations = null} = {}) {
-    const {catalog, draft, selectedId} = this.#state;
+    const {catalog, draft, selectedId} = this.#requireState();
     const active = getState(draft, entry.id);
 
     const row = element("li", "mm-row");
@@ -1301,7 +1673,7 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
     if (entry.id === selectedId) row.classList.add("is-selected");
     else if (relations && relations.groupId === catalog.moduleGroupId.get(entry.id)) {
       if (relations.upstream.has(entry.id)) row.classList.add("is-upstream");
-      if (relations.downstream.has(entry.id)) row.classList.add("is-downstream");
+      if (relations.downstream?.has(entry.id)) row.classList.add("is-downstream");
     }
 
     const name = element("div", "mm-row__name");
@@ -1316,7 +1688,7 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
 
     const main = this.#buildModuleTitle(entry, "mm-row__main", "row");
     if (item?.parentHidden) {
-      const parentTitle = catalog.entries.get(item.parentId)?.title ?? item.parentId;
+      const parentTitle = (item.parentId ? catalog.entries.get(item.parentId)?.title : undefined) ?? item.parentId ?? "";
       const breadcrumb = element("span", "mm-row__breadcrumb");
       breadcrumb.setAttribute("aria-hidden", "true");
       breadcrumb.append(element("span", "mm-row__parent", parentTitle), element("span", "", "›"));
@@ -1337,8 +1709,14 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
     return row;
   }
 
+  /**
+   * @param {ModuleEntry} entry
+   * @param {boolean} active
+   * @param {string} control
+   * @returns {HTMLLabelElement}
+   */
   #buildModuleSwitch(entry, active, control) {
-    const {editable, busy} = this.#state;
+    const {editable, busy} = this.#requireState();
     const switchLabel = element("label", "mm-row__switch");
     const input = element("input");
     input.type = "checkbox";
@@ -1356,20 +1734,33 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
     return switchLabel;
   }
 
+  /**
+   * @param {ModuleEntry} entry
+   * @param {string} className
+   * @param {string} control
+   * @returns {HTMLButtonElement}
+   */
   #buildModuleTitle(entry, className, control) {
+    const state = this.#requireState();
     const main = element("button", className);
     main.type = "button";
     main.dataset.nodeId = entry.id;
     main.dataset.control = control;
     main.setAttribute("aria-label", t("Row.Open", {title: entry.title}));
-    main.setAttribute("aria-current", String(entry.id === this.#state.selectedId));
+    main.setAttribute("aria-current", String(entry.id === state.selectedId));
     setTextTooltip(main, [entry.id, versionLabel(entry.version)].filter(Boolean).join(" · "));
     return main;
   }
 
+  /**
+   * @param {ModuleEntry} entry
+   * @param {boolean} active
+   * @returns {HTMLSpanElement}
+   */
   #buildRowStatus(entry, active) {
+    const state = this.#requireState();
     const status = element("span", "mm-row__statuses");
-    const info = this.#state.report.get(entry.id);
+    const info = state.report.get(entry.id);
     if (entry.mandatory) status.append(this.#statusIcon("required", l("Row.Required"), "fa-solid fa-lock"));
     if (active !== entry.configured) {
       status.append(this.#statusIcon("unsaved", active ? l("Row.UnsavedEnable") : l("Row.UnsavedDisable"), "fa-solid fa-pen"));
@@ -1379,10 +1770,10 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
     const error = info?.issues.find(issue => issue.severity === "error");
     if (error) {
       const message = issueText(error);
-      const label = info.errorCount > 1 ? t("Row.MoreErrors", {message, count: info.errorCount}) : message;
+      const label = info && info.errorCount > 1 ? t("Row.MoreErrors", {message, count: info.errorCount}) : message;
       status.append(this.#statusIcon("error", label, "fa-solid fa-triangle-exclamation"));
     }
-    const sealed = this.#state.coldVaultMap?.get(entry.id) ?? null;
+    const sealed = state.coldVaultMap?.get(entry.id) ?? null;
     if (sealed) {
       status.append(this.#statusIcon("cold-vault", coldVaultStatusTooltip(sealed, active), "fa-solid fa-snowflake"));
     }
@@ -1391,6 +1782,12 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
     return status;
   }
 
+  /**
+   * @param {string} kind
+   * @param {string} label
+   * @param {string | null} [iconClass]
+   * @returns {HTMLSpanElement}
+   */
   #statusIcon(kind, label, iconClass = null) {
     const status = element("span", `mm-row__status mm-row__status--${kind}`);
     status.setAttribute("role", "img");
@@ -1400,9 +1797,15 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
     return status;
   }
 
+  /**
+   * @param {string} id
+   * @param {string} context
+   * @returns {HTMLSpanElement}
+   */
   #buildModuleActions(id, context) {
+    const state = this.#requireState();
     const starred = context === "starred";
-    const pinned = this.#state.pinned.has(id);
+    const pinned = state.pinned.has(id);
     const pin = button({
       action: "toggle-pin",
       iconClass: pinned ? "fa-solid fa-star" : "fa-regular fa-star",
@@ -1425,18 +1828,30 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
     return actions;
   }
 
+  /**
+   * @param {string} kind
+   * @param {string} iconClass
+   * @param {string} label
+   * @returns {HTMLSpanElement}
+   */
   #badge(kind, iconClass, label) {
     const badge = element("span", `mm-badge mm-badge--${kind}`, label);
     badge.prepend(icon(iconClass));
     return badge;
   }
 
+  /**
+   * @param {HTMLElement} container
+   * @param {string} text
+   * @param {string[]} tokens
+   */
   #appendHighlighted(container, text, tokens) {
     if (!tokens.length) {
       container.textContent = text;
       return;
     }
     const normalized = text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase();
+    /** @type {Array<[number, number]>} */
     const ranges = [];
     for (const token of tokens) {
       let start = 0;
@@ -1452,11 +1867,12 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
       return;
     }
     ranges.sort((a, b) => a[0] - b[0]);
+    /** @type {Array<[number, number]>} */
     const merged = [];
     for (const range of ranges) {
       const last = merged[merged.length - 1];
       if (last && range[0] <= last[1]) last[1] = Math.max(last[1], range[1]);
-      else merged.push([...range]);
+      else merged.push([range[0], range[1]]);
     }
     let cursor = 0;
     for (const [start, end] of merged) {
@@ -1467,13 +1883,15 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
     if (cursor < text.length) container.append(document.createTextNode(text.slice(cursor)));
   }
 
+  /** @returns {string[]} */
   #queryTokens() {
-    const normalized = String(this.#state.query ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase().replace(/\s+/g, " ").trim();
+    const normalized = String(this.#requireState().query ?? "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase().replace(/\s+/g, " ").trim();
     return normalized ? normalized.split(" ").filter(Boolean) : [];
   }
 
   #selectionRelations() {
-    const {catalog, selectedId} = this.#state;
+    const {catalog, selectedId} = this.#requireState();
+    if (!selectedId) return null;
     const selectedEntry = catalog.entries.get(selectedId);
     if (!selectedEntry) return null;
     return {
@@ -1484,28 +1902,37 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
   }
 
   #syncSelection() {
-    const {catalog, selectedId} = this.#state;
+    const {catalog, selectedId} = this.#requireState();
+    const els = this.#requireEls();
     const relations = this.#selectionRelations();
-    for (const card of this.#els.starredGrid.querySelectorAll(".mm-starred-card")) {
+    for (const node of els.starredGrid.querySelectorAll(".mm-starred-card")) {
+      const card = /** @type {HTMLElement} */ (node);
       const id = card.dataset.nodeId;
       const isSelected = Boolean(id && id === selectedId);
       card.classList.toggle("is-selected", isSelected);
       card.querySelector(".mm-starred-card__main")?.setAttribute("aria-current", String(isSelected));
     }
-    for (const row of this.#els.catalog.querySelectorAll(".mm-row")) {
+    for (const node of els.catalog.querySelectorAll(".mm-row")) {
+      const row = /** @type {HTMLElement} */ (node);
       const id = row.dataset.nodeId;
       const isSelected = Boolean(id && id === selectedId);
       const sameGroup = Boolean(!isSelected && id && relations && relations.groupId === catalog.moduleGroupId.get(id));
       row.classList.toggle("is-selected", isSelected);
-      row.classList.toggle("is-upstream", Boolean(sameGroup && relations?.upstream.has(id)));
-      row.classList.toggle("is-downstream", Boolean(sameGroup && relations?.downstream.has(id)));
+      row.classList.toggle("is-upstream", Boolean(sameGroup && id && relations?.upstream.has(id)));
+      row.classList.toggle("is-downstream", Boolean(sameGroup && id && relations?.downstream?.has(id)));
       row.querySelector(".mm-row__main")?.setAttribute("aria-current", String(isSelected));
     }
   }
 
+  /**
+   * @param {string} id
+   * @param {{ animate?: boolean, pulse?: boolean }} [options]
+   * @returns {boolean}
+   */
   #scrollListTo(id, {animate = true, pulse = false} = {}) {
-    const row = this.#els.catalog.querySelector(`.mm-row[data-node-id="${CSS.escape(id)}"]`);
-    const main = this.#els.main;
+    const els = this.#requireEls();
+    const row = /** @type {HTMLElement | null} */ (els.catalog.querySelector(`.mm-row[data-node-id="${CSS.escape(id)}"]`));
+    const main = els.main;
     if (!row || !main) return false;
     const mainRect = main.getBoundingClientRect();
     const rowRect = row.getBoundingClientRect();
@@ -1525,8 +1952,12 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
     return true;
   }
 
+  /**
+   * @param {HTMLElement | null} card
+   * @param {{ animate?: boolean }} [options]
+   */
   #scrollGroupIntoView(card, {animate = true} = {}) {
-    const main = this.#els.main;
+    const main = this.#requireEls().main;
     if (!card || !main) return;
     const mainRect = main.getBoundingClientRect();
     const cardRect = card.getBoundingClientRect();
@@ -1549,39 +1980,55 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
     else main.scrollTop = clampedTop;
   }
 
+  /** @param {HTMLElement | null} row */
   #pulseRow(row) {
     if (!row || prefersReducedMotion()) return;
+    const els = this.#requireEls();
     clearTimeout(this.#arriveTimer);
-    this.#arriveTimer = null;
-    for (const active of this.#els.catalog.querySelectorAll(".mm-row.is-arriving")) {
+    this.#arriveTimer = undefined;
+    for (const active of els.catalog.querySelectorAll(".mm-row.is-arriving")) {
       active.classList.remove("is-arriving");
     }
     void row.offsetWidth;
     row.classList.add("is-arriving");
     this.#arriveTimer = setTimeout(() => {
       row.classList.remove("is-arriving");
-      this.#arriveTimer = null;
+      this.#arriveTimer = undefined;
     }, 520);
   }
 
+  /** @returns {HTMLElement | null} */
   #findCatalogViewportAnchor() {
-    const main = this.#els.main;
+    const els = this.#requireEls();
+    const main = els.main;
     if (!main || main.scrollTop <= 0) return null;
     const mainRect = main.getBoundingClientRect();
     if (mainRect.height <= 0) return null;
-    for (const row of this.#els.catalog.querySelectorAll(".mm-row")) {
+    for (const row of els.catalog.querySelectorAll(".mm-row")) {
       const rect = row.getBoundingClientRect();
-      if (rect.height > 0 && rect.bottom > mainRect.top) return row;
+      if (rect.height > 0 && rect.bottom > mainRect.top) return /** @type {HTMLElement} */ (row);
     }
     return null;
   }
 
+  /**
+   * @param {string | null} id
+   * @param {{
+   *   expandGroup?: boolean,
+   *   scroll?: boolean,
+   *   animate?: boolean,
+   *   pulse?: boolean,
+   *   anchor?: InteractiveElement | null
+   * }} [options]
+   */
   #select(id, {expandGroup = false, scroll = false, animate = true, pulse = false, anchor = null} = {}) {
-    const prevSelectedId = this.#state.selectedId;
+    const state = this.#requireState();
+    const els = this.#requireEls();
+    const prevSelectedId = state.selectedId;
     let expanded = false;
     if (expandGroup && id) {
-      const groupId = this.#state.catalog.moduleGroupId?.get(id);
-      if (groupId) expanded = this.#state.collapsedGroups.delete(groupId);
+      const groupId = state.catalog.moduleGroupId?.get(id);
+      if (groupId) expanded = state.collapsedGroups.delete(groupId);
     }
     const changed = id !== prevSelectedId;
     if (!changed && !expanded && !scroll) return;
@@ -1590,27 +2037,27 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
     const compensationAnchor = !scroll && !expanded && detailsLayoutChanging && anchor?.isConnected ? anchor : null;
     const beforeTop = compensationAnchor ? compensationAnchor.getBoundingClientRect().top : null;
 
-    this.#state.selectedId = id;
+    state.selectedId = id;
     if (expanded) {
       this.#renderViewControls();
       this.#renderCatalog();
     }
     this.#syncSelection();
-    if (changed || (id && !this.#els.details)) {
+    if (changed || (id && !els.details)) {
       this.#renderDetails();
-      if (changed && this.#els.details) this.#els.details.scrollTop = 0;
+      if (changed && els.details) els.details.scrollTop = 0;
     }
 
-    if (compensationAnchor && compensationAnchor.isConnected && beforeTop !== null && this.#els.main) {
+    if (compensationAnchor && compensationAnchor.isConnected && beforeTop !== null && els.main) {
       const afterTop = compensationAnchor.getBoundingClientRect().top;
       const delta = afterTop - beforeTop;
       if (Math.abs(delta) >= 0.5) {
-        this.#els.main.scrollTop = Math.max(0, this.#els.main.scrollTop + delta);
+        els.main.scrollTop = Math.max(0, els.main.scrollTop + delta);
       }
     }
 
-    if (this.#state.graphOpen) {
-      if (this.#state.scope === "focus") this.#refreshGraph();
+    if (state.graphOpen) {
+      if (state.scope === "focus") this.#refreshGraph();
       else this.#applyGraphHighlight();
       this.#renderGraphSelection();
     }
@@ -1621,28 +2068,38 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
   /*  On-demand Dependency Graph Modal            */
   /* -------------------------------------------- */
 
+  /**
+   * @param {{
+   *   scope?: GraphScope | null,
+   *   selectedId?: string | null,
+   *   groupId?: string | null,
+   *   triggerEl?: Element | null
+   * }} [options]
+   */
   #openGraph({scope = null, selectedId = undefined, groupId = undefined, triggerEl = null} = {}) {
+    const state = this.#requireState();
+    const els = this.#requireEls();
     const trigger = triggerEl ?? document.activeElement;
-    this.#state.graphReturnFocus = {
+    state.graphReturnFocus = {
       trigger,
-      replacement: this.#captureZoneFocus(this.#els.shell, trigger)
+      replacement: this.#captureZoneFocus(els.shell, trigger)
     };
-    if (groupId !== undefined) this.#state.graphGroupId = groupId;
-    if (selectedId !== undefined) this.#state.selectedId = selectedId;
-    if (scope) this.#state.scope = scope;
-    this.#state.graphOpen = true;
-    this.#els.graphOverlay.hidden = false;
-    this.#els.graphOverlay.setAttribute("aria-hidden", "false");
+    if (groupId !== undefined) state.graphGroupId = groupId;
+    if (selectedId !== undefined) state.selectedId = selectedId;
+    if (scope) state.scope = scope;
+    state.graphOpen = true;
+    els.graphOverlay.hidden = false;
+    els.graphOverlay.setAttribute("aria-hidden", "false");
     this.#renderStarred();
     this.#renderCatalog();
     this.#renderDetails();
     this.#syncGraphControls();
     this.#refreshGraph();
     this.#renderGraphSelection();
-    this.#els.mapCanvas?.focus({preventScroll: true});
+    els.mapCanvas?.focus({preventScroll: true});
     if (typeof requestAnimationFrame === "function") {
       requestAnimationFrame(() => {
-        if (!this.rendered || !this.#state.graphOpen) return;
+        if (!this.rendered || !state.graphOpen) return;
         this.#refreshGraph();
         this.#fitGraph();
       });
@@ -1650,26 +2107,29 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
   }
 
   #closeGraph() {
-    if (!this.#state.graphOpen) return;
-    this.#state.graphOpen = false;
+    const state = this.#requireState();
+    const els = this.#requireEls();
+    if (!state.graphOpen) return;
+    state.graphOpen = false;
     this.#drag = null;
-    this.#els.graphOverlay.hidden = true;
-    this.#els.graphOverlay.setAttribute("aria-hidden", "true");
-    const {trigger, replacement} = this.#state.graphReturnFocus;
-    this.#state.graphReturnFocus = null;
+    els.graphOverlay.hidden = true;
+    els.graphOverlay.setAttribute("aria-hidden", "true");
+    const {trigger, replacement} = state.graphReturnFocus ?? {trigger: null, replacement: null};
+    state.graphReturnFocus = null;
     if (trigger?.isConnected) {
-      trigger.focus?.({preventScroll: true});
-      if (document.activeElement === trigger && this.#els.shell.contains(trigger)) return;
+      /** @type {InteractiveElement} */ (trigger).focus?.({preventScroll: true});
+      if (document.activeElement === trigger && els.shell.contains(trigger)) return;
     }
-    if (!this.#restoreZoneFocus(this.#els.shell, replacement)) this.#els.search.focus({preventScroll: true});
+    if (!this.#restoreZoneFocus(els.shell, replacement)) els.search.focus({preventScroll: true});
   }
 
   #refreshGraph() {
-    const state = this.#state;
+    const state = this.#requireState();
+    const els = this.#requireEls();
     if (!state.graphOpen) return;
 
     const group = state.graphGroupId
-      ? state.catalog.groups.find(item => item.id === state.graphGroupId)
+      ? state.catalog.groups.find(item => item.id === state.graphGroupId) ?? null
       : null;
     const graph = buildGraphView(state.catalog, {
       matchedIds: state.selection.matchedIds,
@@ -1703,26 +2163,27 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
       this.#positions = new Map();
       this.#bounds = null;
       this.#layoutSignature = signature;
-    } else if (signature !== this.#layoutSignature) {
+    } else if (signature !== this.#layoutSignature || !this.#positions) {
       this.#layoutSignature = signature;
       const layout = layoutGraph(graph.nodes, graph.edges, {aspectRatio});
       this.#positions = layout.positions;
       this.#bounds = layout.bounds;
       this.#view = fitViewport(layout.bounds, this.#canvasSize());
     }
-    const focused = document.activeElement?.dataset?.nodeId ?? document.activeElement?.closest?.("[data-node-id]")?.dataset.nodeId;
-    this.#els.graph.replaceChildren();
-    this.#els.mapStats.textContent = graph.nodes.length
+    const activeEl = /** @type {InteractiveElement | null} */ (document.activeElement);
+    const focused = activeEl?.dataset?.nodeId ?? closestInteractive(activeEl, "[data-node-id]")?.dataset.nodeId;
+    els.graph.replaceChildren();
+    els.mapStats.textContent = graph.nodes.length
       ? plural(graph.stats.nodes, "Graph.StatsOne", "Graph.Stats", {nodes: graph.stats.nodes, edges: graph.stats.edges})
       : "";
     this.#renderGraphNote(graph, group);
     this.#renderGraphEmpty(graph);
     if (!graph.nodes.length) {
-      this.#els.mapEmpty.hidden = false;
-      this.#els.viewport = null;
+      els.mapEmpty.hidden = false;
+      els.viewport = null;
       return;
     }
-    this.#els.mapEmpty.hidden = true;
+    els.mapEmpty.hidden = true;
     const defs = svgElement("defs");
     for (const [id, colorClass] of [["requires", "mm-arrow--requires"], ["recommends", "mm-arrow--recommends"]]) {
       const marker = svgElement("marker", {
@@ -1741,12 +2202,13 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
       defs.append(marker);
     }
     const viewport = svgElement("g", {class: "mm-graph__viewport"});
-    this.#els.viewport = viewport;
+    els.viewport = viewport;
     const edgeLayer = svgElement("g", {class: "mm-graph__edges"});
     const nodeLayer = svgElement("g", {class: "mm-graph__nodes"});
+    const positions = this.#positions;
     for (const edge of graph.edges) {
-      const from = this.#positions.get(edge.from);
-      const to = this.#positions.get(edge.to);
+      const from = positions.get(edge.from);
+      const to = positions.get(edge.to);
       if (!from || !to) continue;
       const path = svgElement("path", {
         d: edgePath(from, to, edge.kind),
@@ -1760,21 +2222,26 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
       edgeLayer.append(path);
     }
     for (const node of graph.nodes) {
-      const position = this.#positions.get(node.id);
+      const position = positions.get(node.id);
       if (!position) continue;
       nodeLayer.append(this.#buildGraphNode(node, position));
     }
     viewport.append(edgeLayer, nodeLayer);
-    this.#els.graph.append(defs, viewport);
+    els.graph.append(defs, viewport);
     this.#applyView();
     this.#applyGraphHighlight();
-    if (focused && this.#els.graph.contains(document.activeElement)) {
-      this.#els.graph.querySelector(`[data-node-id="${CSS.escape(focused)}"]`)?.focus({preventScroll: true});
+    if (focused && els.graph.contains(document.activeElement)) {
+      /** @type {InteractiveElement | null} */ (els.graph.querySelector(`[data-node-id="${CSS.escape(focused)}"]`))?.focus({preventScroll: true});
     }
   }
 
+  /**
+   * @param {GraphViewNode} node
+   * @param {PositionedNode} position
+   * @returns {SVGGElement}
+   */
   #buildGraphNode(node, position) {
-    const state = this.#state;
+    const state = this.#requireState();
     const active = node.missing ? false : getState(state.draft, node.id);
     const info = state.report.get(node.id);
     const pending = !node.missing && active !== node.active;
@@ -1828,28 +2295,45 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
     return group;
   }
 
+  /**
+   * @param {GraphViewNode} node
+   * @param {boolean} active
+   * @returns {string}
+   */
   #nodeAriaLabel(node, active) {
+    const state = this.#requireState();
     if (node.missing) return t("Graph.MissingNode", {title: node.title});
-    const state = active ? l("State.Active") : l("State.Inactive");
+    const stateLabel = active ? l("State.Active") : l("State.Inactive");
     return t("Graph.NodeLabel", {
       title: node.title,
-      state,
+      state: stateLabel,
       requires: node.requires.length,
-      dependents: catalogDependents(this.#state.catalog, node.id)
+      dependents: catalogDependents(state.catalog, node.id)
     });
   }
 
+  /**
+   * @param {GraphViewNode} node
+   * @param {boolean} active
+   * @returns {string}
+   */
   #nodeTitle(node, active) {
+    const state = this.#requireState();
     if (node.missing) return t("Graph.MissingNode", {title: node.title});
     const parts = [`${node.title} · ${versionLabel(node.version)}`, active ? l("State.Active") : l("State.Inactive")];
     if (node.requires.length) parts.push(t("Graph.RequiresCount", {count: node.requires.length}));
-    const dependents = catalogDependents(this.#state.catalog, node.id);
+    const dependents = catalogDependents(state.catalog, node.id);
     if (dependents) parts.push(plural(dependents, "Graph.DependentsCountOne", "Graph.DependentsCount"));
     return parts.join(" · ");
   }
 
+  /**
+   * @param {GraphViewResult} graph
+   * @param {import('../../types/catalog.d.ts').ModuleGroup | null} [group]
+   */
   #renderGraphNote(graph, group = null) {
-    const note = this.#els.mapNote;
+    const state = this.#requireState();
+    const note = this.#requireEls().mapNote;
     note.replaceChildren();
     if (graph.hiddenIsolated > 0) {
       note.append(element("span", "", t("Graph.HiddenIsolated", {count: graph.hiddenIsolated})));
@@ -1859,32 +2343,34 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
       if (note.childElementCount) note.append(element("span", "mm-note-sep", " · "));
       note.append(element("span", "", t("Graph.Context", {count: graph.contextIds.size})));
     }
-    if (this.#state.scope === "group" && group) {
+    if (state.scope === "group" && group) {
       if (note.childElementCount) note.append(element("span", "mm-note-sep", " · "));
       note.append(element("span", "", t("Graph.ScopeGroupNote", {title: this.#groupDisplayTitle(group)})));
-    } else if (this.#state.scope === "pinned") {
+    } else if (state.scope === "pinned") {
       if (note.childElementCount) note.append(element("span", "mm-note-sep", " · "));
       note.append(element("span", "", l("Graph.ScopePinnedNote")));
-    } else if (this.#state.scope === "focus" && this.#state.selectedId) {
+    } else if (state.scope === "focus" && state.selectedId) {
       if (note.childElementCount) note.append(element("span", "mm-note-sep", " · "));
-      note.append(element("span", "", t("Graph.FocusNote", {title: this.#state.catalog.entries.get(this.#state.selectedId)?.title ?? this.#state.selectedId})));
+      note.append(element("span", "", t("Graph.FocusNote", {title: state.catalog.entries.get(state.selectedId)?.title ?? state.selectedId})));
     }
-    if (this.#state.scope === "all" && graph.nodes.length > 45) {
+    if (state.scope === "all" && graph.nodes.length > 45) {
       if (note.childElementCount) note.append(element("span", "mm-note-sep", " · "));
       note.append(element("span", "", l("Graph.DenseHint")));
     }
   }
 
+  /** @param {GraphViewResult} graph */
   #renderGraphEmpty(graph) {
-    const empty = this.#els.mapEmpty;
+    const state = this.#requireState();
+    const empty = this.#requireEls().mapEmpty;
     empty.replaceChildren();
     if (graph.nodes.length) return;
     empty.hidden = false;
     empty.append(icon("fa-solid fa-diagram-project"));
-    if (this.#state.scope === "focus" && !this.#state.catalog.entries.has(this.#state.selectedId)) {
+    if (state.scope === "focus" && (!state.selectedId || !state.catalog.entries.has(state.selectedId))) {
       empty.append(element("p", "", l("Graph.NoFocus")));
       empty.append(button({action: "scope-all", label: l("Graph.ScopeAll"), className: "mm-button mm-button--quiet"}));
-    } else if (this.#state.scope === "pinned" && !this.#state.pinned.size) {
+    } else if (state.scope === "pinned" && !state.pinned.size) {
       empty.append(element("p", "", l("Graph.NoPins")));
       empty.append(button({action: "scope-all", label: l("Graph.ScopeAll"), className: "mm-button mm-button--quiet"}));
     } else {
@@ -1894,10 +2380,11 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
   }
 
   #renderGraphSelection() {
-    const box = this.#els.graphSelection;
+    const els = this.#requireEls();
+    const box = els.graphSelection;
     const focus = this.#captureZoneFocus(box);
     box.replaceChildren();
-    const {graphOpen, selectedId, catalog, draft, pinned, editable, busy, scope} = this.#state;
+    const {graphOpen, selectedId, catalog, draft, pinned, editable, busy, scope} = this.#requireState();
     if (!graphOpen || !selectedId) {
       box.hidden = true;
       return;
@@ -1964,7 +2451,7 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
   }
 
   #canvasSize() {
-    const rect = this.#els.mapCanvas?.getBoundingClientRect();
+    const rect = this.#requireEls().mapCanvas?.getBoundingClientRect();
     return {
       width: Math.max(320, Math.round(rect?.width || 900)),
       height: Math.max(240, Math.round(rect?.height || 600))
@@ -1972,7 +2459,7 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
   }
 
   #applyView() {
-    this.#els.viewport?.setAttribute("transform", `translate(${this.#view.x.toFixed(2)} ${this.#view.y.toFixed(2)}) scale(${this.#view.scale.toFixed(4)})`);
+    this.#requireEls().viewport?.setAttribute("transform", `translate(${this.#view.x.toFixed(2)} ${this.#view.y.toFixed(2)}) scale(${this.#view.scale.toFixed(4)})`);
   }
 
   #fitGraph() {
@@ -1981,6 +2468,10 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
     this.#applyView();
   }
 
+  /**
+   * @param {number} factor
+   * @param {{ x: number, y: number } | null} [center]
+   */
   #zoom(factor, center = null) {
     const size = this.#canvasSize();
     const point = center ?? {x: size.width / 2, y: size.height / 2};
@@ -1992,27 +2483,30 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
     this.#applyView();
   }
 
+  /** @param {WheelEvent} event */
   #onGraphWheel(event) {
     if (!this.#positions) return;
     event.preventDefault();
-    const rect = this.#els.mapCanvas.getBoundingClientRect();
+    const rect = this.#requireEls().mapCanvas.getBoundingClientRect();
     const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12;
     this.#zoom(factor, {x: event.clientX - rect.left, y: event.clientY - rect.top});
   }
 
+  /** @param {PointerEvent} event */
   #onGraphPointerDown(event) {
     if (event.button !== 0) return;
-    if (event.target.closest?.(".mm-graph-selection, .mm-map-empty, button, a, input, label, select, textarea")) return;
-    const node = event.target.closest?.("[data-node-id]");
-    const position = node ? this.#positions?.get(node.dataset.nodeId) : null;
+    if (closestInteractive(event.target, ".mm-graph-selection, .mm-map-empty, button, a, input, label, select, textarea")) return;
+    const node = closestInteractive(event.target, "[data-node-id]");
+    const nodeId = node?.dataset.nodeId;
+    const position = nodeId ? this.#positions?.get(nodeId) : null;
     if (node && !position) return;
     event.preventDefault();
-    this.#els.mapCanvas.setPointerCapture?.(event.pointerId);
-    if (node) {
+    this.#requireEls().mapCanvas.setPointerCapture?.(event.pointerId);
+    if (node && nodeId && position) {
       node.focus({preventScroll: true});
       this.#drag = {
         type: "node",
-        id: node.dataset.nodeId,
+        id: nodeId,
         pointerId: event.pointerId,
         startX: event.clientX,
         startY: event.clientY,
@@ -2033,8 +2527,10 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
     }
   }
 
+  /** @param {PointerEvent} event */
   #onGraphPointerMove(event) {
     if (!this.#drag || event.pointerId !== this.#drag.pointerId) return;
+    const els = this.#requireEls();
     const dx = event.clientX - this.#drag.startX;
     const dy = event.clientY - this.#drag.startY;
     if (Math.abs(dx) + Math.abs(dy) > 4) this.#drag.moved = true;
@@ -2044,30 +2540,36 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
       this.#applyView();
       return;
     }
-    const current = this.#positions.get(this.#drag.id);
+    const positions = this.#positions;
+    if (!positions) return;
+    const current = positions.get(this.#drag.id);
     if (!current) return;
     const next = {
       ...current,
       x: this.#drag.x + dx / this.#view.scale,
       y: this.#drag.y + dy / this.#view.scale
     };
-    this.#positions.set(this.#drag.id, next);
-    const node = this.#els.graph.querySelector(`[data-node-id="${CSS.escape(this.#drag.id)}"]`);
+    positions.set(this.#drag.id, next);
+    const node = els.graph.querySelector(`[data-node-id="${CSS.escape(this.#drag.id)}"]`);
     node?.setAttribute("transform", `translate(${next.x.toFixed(2)} ${next.y.toFixed(2)})`);
-    for (const path of this.#els.graph.querySelectorAll("path[data-from], path[data-to]")) {
+    for (const el of els.graph.querySelectorAll("path[data-from], path[data-to]")) {
+      const path = /** @type {SVGPathElement} */ (el);
       if (path.dataset.from !== this.#drag.id && path.dataset.to !== this.#drag.id) continue;
-      const from = this.#positions.get(path.dataset.from);
-      const to = this.#positions.get(path.dataset.to);
-      if (from && to) path.setAttribute("d", edgePath(from, to, path.dataset.kind));
+      const from = path.dataset.from ? positions.get(path.dataset.from) : undefined;
+      const to = path.dataset.to ? positions.get(path.dataset.to) : undefined;
+      const kind = /** @type {"requires" | "recommends" | "conflicts" | undefined} */ (path.dataset.kind);
+      if (from && to) path.setAttribute("d", edgePath(from, to, kind));
     }
   }
 
+  /** @param {PointerEvent} event */
   #onGraphPointerUp(event) {
     if (!this.#drag || event.pointerId !== this.#drag.pointerId) return;
+    const els = this.#requireEls();
     const drag = this.#drag;
     this.#drag = null;
-    if (this.#els.mapCanvas.hasPointerCapture?.(event.pointerId)) {
-      this.#els.mapCanvas.releasePointerCapture?.(event.pointerId);
+    if (els.mapCanvas.hasPointerCapture?.(event.pointerId)) {
+      els.mapCanvas.releasePointerCapture?.(event.pointerId);
     }
     if (drag.type === "node") {
       if (drag.moved) {
@@ -2079,14 +2581,16 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
     }
   }
 
+  /** @param {KeyboardEvent} event */
   #onGraphKeyDown(event) {
-    const node = event.target.closest?.("[data-node-id]");
-    if (node && !this.#els.graphSelection.contains(node) && (event.key === "Enter" || event.key === " ")) {
+    const els = this.#requireEls();
+    const node = closestInteractive(event.target, "[data-node-id]");
+    if (node && !els.graphSelection.contains(node) && node.dataset.nodeId && (event.key === "Enter" || event.key === " ")) {
       event.preventDefault();
       this.#select(node.dataset.nodeId, {scroll: false});
       return;
     }
-    if (event.target.closest?.("input, textarea, select, button")) return;
+    if (closestInteractive(event.target, "input, textarea, select, button")) return;
     if (event.key === "+" || event.key === "=") {
       event.preventDefault();
       this.#zoom(1.16);
@@ -2108,24 +2612,29 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
   }
 
   #applyGraphHighlight() {
-    if (!this.#els.graph || !this.#state.graphOpen) return;
-    const selected = this.#state.selectedId && this.#state.graph?.nodes.some(node => node.id === this.#state.selectedId)
-      ? this.#state.selectedId
+    const state = this.#requireState();
+    const els = this.#requireEls();
+    if (!els.graph || !state.graphOpen) return;
+    const selected = state.selectedId && state.graph?.nodes.some(node => node.id === state.selectedId)
+      ? state.selectedId
       : null;
+    /** @type {Set<string>} */
     const upstream = new Set();
+    /** @type {Set<string>} */
     const downstream = new Set();
     if (selected) {
-      if (this.#state.catalog.entries.has(selected)) {
-        for (const id of upstreamClosure(this.#state.catalog, selected)) upstream.add(id);
+      if (state.catalog.entries.has(selected)) {
+        for (const id of upstreamClosure(state.catalog, selected)) upstream.add(id);
       } else {
-        for (const edge of this.#state.catalog.edges) {
+        for (const edge of state.catalog.edges) {
           if (edge.kind === "requires" && edge.to === selected) upstream.add(edge.from);
         }
       }
       const queue = [selected];
       while (queue.length) {
         const current = queue.shift();
-        for (const dependent of this.#state.catalog.dependents.get(current) ?? []) {
+        if (!current) continue;
+        for (const dependent of state.catalog.dependents.get(current) ?? []) {
           if (downstream.has(dependent) || dependent === selected) continue;
           downstream.add(dependent);
           queue.push(dependent);
@@ -2133,51 +2642,58 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
       }
     }
     const related = new Set([...(selected ? [selected] : []), ...upstream, ...downstream]);
-    const hovered = this.#state.hoveredId;
-    for (const node of this.#els.graph.querySelectorAll("[data-node-id]")) {
-      node.classList.toggle("is-selected", node.dataset.nodeId === selected);
-      node.classList.toggle("is-upstream", upstream.has(node.dataset.nodeId));
-      node.classList.toggle("is-downstream", downstream.has(node.dataset.nodeId));
-      node.classList.toggle("is-related", related.has(node.dataset.nodeId));
-      node.classList.toggle("is-dimmed", Boolean(selected) && !related.has(node.dataset.nodeId));
-      node.classList.toggle("is-hovered", node.dataset.nodeId === hovered);
+    const hovered = state.hoveredId;
+    for (const el of els.graph.querySelectorAll("[data-node-id]")) {
+      const node = /** @type {InteractiveElement} */ (el);
+      const nodeId = node.dataset.nodeId ?? "";
+      node.classList.toggle("is-selected", nodeId === selected);
+      node.classList.toggle("is-upstream", upstream.has(nodeId));
+      node.classList.toggle("is-downstream", downstream.has(nodeId));
+      node.classList.toggle("is-related", related.has(nodeId));
+      node.classList.toggle("is-dimmed", Boolean(selected) && !related.has(nodeId));
+      node.classList.toggle("is-hovered", nodeId === hovered);
     }
-    for (const edge of this.#els.graph.querySelectorAll(".mm-edge")) {
-      const fromRelated = related.has(edge.dataset.from);
-      const toRelated = related.has(edge.dataset.to);
-      const isUpstream = upstream.has(edge.dataset.to) && (fromRelated || upstream.has(edge.dataset.from));
-      const isDownstream = downstream.has(edge.dataset.from) && (toRelated || downstream.has(edge.dataset.to));
+    for (const el of els.graph.querySelectorAll(".mm-edge")) {
+      const edge = /** @type {SVGPathElement} */ (el);
+      const from = edge.dataset.from ?? "";
+      const to = edge.dataset.to ?? "";
+      const fromRelated = related.has(from);
+      const toRelated = related.has(to);
+      const isUpstream = upstream.has(to) && (fromRelated || upstream.has(from));
+      const isDownstream = downstream.has(from) && (toRelated || downstream.has(to));
       edge.classList.toggle("is-related", Boolean(selected) && fromRelated && toRelated);
       edge.classList.toggle("is-upstream", Boolean(selected) && isUpstream);
       edge.classList.toggle("is-downstream", Boolean(selected) && isDownstream);
       edge.classList.toggle("is-dimmed", Boolean(selected) && !(fromRelated && toRelated));
-      edge.classList.toggle("is-hovered", Boolean(hovered) && (edge.dataset.from === hovered || edge.dataset.to === hovered));
+      edge.classList.toggle("is-hovered", Boolean(hovered) && (from === hovered || to === hovered));
     }
   }
 
   #syncGraphControls() {
-    const scopeGroup = this.#els.shell.querySelector('[data-action="scope-group"]');
-    const scopeAll = this.#els.shell.querySelector('[data-action="scope-all"]');
-    const scopeFocus = this.#els.shell.querySelector('[data-action="scope-focus"]');
-    const scopePinned = this.#els.shell.querySelector('[data-action="scope-pinned"]');
-    const isolated = this.#els.shell.querySelector('[data-action="toggle-isolated"]');
-    const activeGroup = this.#state.graphGroupId
-      ? this.#state.catalog.groups.find(group => group.id === this.#state.graphGroupId)
+    const state = this.#requireState();
+    const els = this.#requireEls();
+    const scopeGroup = /** @type {HTMLButtonElement | null} */ (els.shell.querySelector('[data-action="scope-group"]'));
+    const scopeAll = /** @type {HTMLButtonElement | null} */ (els.shell.querySelector('[data-action="scope-all"]'));
+    const scopeFocus = /** @type {HTMLButtonElement | null} */ (els.shell.querySelector('[data-action="scope-focus"]'));
+    const scopePinned = /** @type {HTMLButtonElement | null} */ (els.shell.querySelector('[data-action="scope-pinned"]'));
+    const isolated = /** @type {HTMLButtonElement | null} */ (els.shell.querySelector('[data-action="toggle-isolated"]'));
+    const activeGroup = state.graphGroupId
+      ? state.catalog.groups.find(group => group.id === state.graphGroupId)
       : null;
     if (scopeGroup) {
       scopeGroup.hidden = !activeGroup;
-      scopeGroup.classList.toggle("is-active", this.#state.scope === "group");
-      scopeGroup.setAttribute("aria-pressed", String(this.#state.scope === "group"));
+      scopeGroup.classList.toggle("is-active", state.scope === "group");
+      scopeGroup.setAttribute("aria-pressed", String(state.scope === "group"));
     }
-    scopeAll?.classList.toggle("is-active", this.#state.scope === "all");
-    scopeAll?.setAttribute("aria-pressed", String(this.#state.scope === "all"));
-    scopeFocus?.classList.toggle("is-active", this.#state.scope === "focus");
-    scopeFocus?.setAttribute("aria-pressed", String(this.#state.scope === "focus"));
-    scopePinned?.classList.toggle("is-active", this.#state.scope === "pinned");
-    scopePinned?.setAttribute("aria-pressed", String(this.#state.scope === "pinned"));
-    scopePinned?.classList.toggle("is-disabled", this.#state.pinned.size === 0);
-    isolated?.classList.toggle("is-active", this.#state.showIsolated);
-    isolated?.setAttribute("aria-pressed", String(this.#state.showIsolated));
+    scopeAll?.classList.toggle("is-active", state.scope === "all");
+    scopeAll?.setAttribute("aria-pressed", String(state.scope === "all"));
+    scopeFocus?.classList.toggle("is-active", state.scope === "focus");
+    scopeFocus?.setAttribute("aria-pressed", String(state.scope === "focus"));
+    scopePinned?.classList.toggle("is-active", state.scope === "pinned");
+    scopePinned?.setAttribute("aria-pressed", String(state.scope === "pinned"));
+    scopePinned?.classList.toggle("is-disabled", state.pinned.size === 0);
+    isolated?.classList.toggle("is-active", state.showIsolated);
+    isolated?.setAttribute("aria-pressed", String(state.showIsolated));
   }
 
   /* -------------------------------------------- */
@@ -2185,46 +2701,55 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
   /* -------------------------------------------- */
 
   #renderDetails() {
-    const id = this.#state.selectedId;
-    const {workspace} = this.#els;
+    const state = this.#requireState();
+    const els = this.#requireEls();
+    const id = state.selectedId;
+    const {workspace} = els;
     workspace.classList.toggle("has-selection", Boolean(id));
     if (!id) {
-      this.#els.details?.remove();
-      this.#els.details = null;
+      els.details?.remove();
+      els.details = null;
       return;
     }
-    if (!this.#els.details) {
+    if (!els.details) {
       const details = element("aside", "mm-details");
       details.tabIndex = -1;
       details.setAttribute("aria-label", l("Details.Title"));
       workspace.append(details);
-      this.#els.details = details;
+      els.details = details;
     }
-    const details = this.#els.details;
+    const details = els.details;
     const focus = this.#captureZoneFocus(details);
     details.replaceChildren();
-    const entry = this.#state.catalog.entries.get(id);
+    const entry = state.catalog.entries.get(id);
     if (!entry) this.#renderMissingDetails(details, id);
     else this.#renderModuleDetails(details, entry);
     this.#restoreZoneFocus(details, focus);
   }
 
   #closeDetails() {
-    const id = this.#state.selectedId;
+    const state = this.#requireState();
+    const els = this.#requireEls();
+    const id = state.selectedId;
     if (!id) return;
     const anchor = this.#findCatalogViewportAnchor();
     this.#select(null, {scroll: false, anchor});
 
     const moduleSelector = `[data-node-id="${CSS.escape(id)}"]`;
-    const row = this.#els.catalog.querySelector(`.mm-row__main${moduleSelector}`);
-    const card = this.#els.starredGrid.querySelector(`.mm-starred-card__main${moduleSelector}`);
-    const groupId = this.#state.catalog.moduleGroupId.get(id);
-    const group = groupId ? this.#els.groups.querySelector(`.mm-group__toggle[data-group-id="${CSS.escape(groupId)}"]`) : null;
-    const target = row ?? card ?? group ?? this.#els.search;
+    const row = els.catalog.querySelector(`.mm-row__main${moduleSelector}`);
+    const card = els.starredGrid.querySelector(`.mm-starred-card__main${moduleSelector}`);
+    const groupId = state.catalog.moduleGroupId.get(id);
+    const group = groupId ? els.groups.querySelector(`.mm-group__toggle[data-group-id="${CSS.escape(groupId)}"]`) : null;
+    const target = /** @type {HTMLElement | null} */ (row ?? card ?? group) ?? els.search;
     target.focus({preventScroll: true});
   }
 
+  /**
+   * @param {HTMLElement} details
+   * @param {string} id
+   */
   #renderMissingDetails(details, id) {
+    const state = this.#requireState();
     const header = element("header", "mm-details-head");
     const titles = element("div", "mm-details-title");
     titles.append(element("h3", "", l("Details.MissingTitle")));
@@ -2233,17 +2758,22 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
     header.append(button({action: "close-details", iconClass: "fa-solid fa-xmark", className: "mm-icon-button", tooltip: l("Details.Close")}));
     details.append(header);
     details.append(element("p", "mm-details-description", l("Details.MissingBody")));
-    const dependents = this.#state.catalog.edges
+    const dependents = state.catalog.edges
       .filter(edge => edge.kind === "requires" && edge.to === id)
-      .map(edge => this.#state.catalog.entries.get(edge.from))
-      .filter(Boolean);
+      .map(edge => state.catalog.entries.get(edge.from))
+      .filter(/** @returns {entry is ModuleEntry} */ entry => Boolean(entry));
     if (dependents.length) {
       details.append(this.#relationSection(l("Details.RequiredBy"), dependents, "requires"));
     }
   }
 
+  /**
+   * @param {HTMLElement} details
+   * @param {ModuleEntry} entry
+   */
   #renderModuleDetails(details, entry) {
-    const {draft, report, pinned, editable, busy} = this.#state;
+    const state = this.#requireState();
+    const {draft, report, pinned, editable, busy} = state;
     const active = getState(draft, entry.id);
     const info = report.get(entry.id);
     const pending = active !== entry.active;
@@ -2288,7 +2818,7 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
     if (pending) {
       stateRow.append(this.#badge("pending", "fa-solid fa-clock", l("State.Pending")));
     }
-    const sealed = this.#state.coldVaultMap?.get(entry.id) ?? null;
+    const sealed = state.coldVaultMap?.get(entry.id) ?? null;
     if (sealed) {
       stateRow.append(this.#badge("cold-vault", "fa-solid fa-snowflake", l("Badge.ColdVault")));
     }
@@ -2351,10 +2881,10 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
         missing: !relation.installed
       })), "requires"));
     }
-    const dependents = [...(this.#state.catalog.dependents.get(entry.id) ?? [])]
-      .map(depId => this.#state.catalog.entries.get(depId))
-      .filter(Boolean)
-      .sort((a, b) => a.title.localeCompare(b.title, this.#state.catalog.locale));
+    const dependents = [...(state.catalog.dependents.get(entry.id) ?? [])]
+      .map(depId => state.catalog.entries.get(depId))
+      .filter(/** @returns {dep is ModuleEntry} */ dep => Boolean(dep))
+      .sort((a, b) => a.title.localeCompare(b.title, state.catalog.locale));
     if (dependents.length) details.append(this.#relationSection(l("Details.RequiredBy"), dependents, "dependents"));
     if (entry.recommends.length) details.append(this.#relationSection(l("Details.Recommends"), entry.recommends, "recommends"));
     const conflicts = entry.conflicts.map(relation => ({
@@ -2364,30 +2894,46 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
     if (conflicts.length) details.append(this.#relationSection(l("Details.Conflicts"), conflicts, "conflicts"));
   }
 
+  /**
+   * @param {ModuleEntry} entry
+   * @returns {string}
+   */
   #firstBlockingIssue(entry) {
     const issue = entry.baseIssues.find(item => ["systemUnsupported", "systemVersion", "coreIncompatible"].includes(item.code));
     return issue ? issueText(issue) : "";
   }
 
+  /**
+   * @param {HTMLDListElement} list
+   * @param {string} label
+   * @param {string} value
+   */
   #metaRow(list, label, value) {
     list.append(element("dt", "", label), element("dd", "", value));
   }
 
+  /**
+   * @param {string} title
+   * @param {RelationDisplayItem[]} items
+   * @param {string} kind
+   * @returns {HTMLElement}
+   */
   #relationSection(title, items, kind) {
+    const stateObj = this.#requireState();
     const section = element("section", "mm-relation-section");
     const head = element("header", "mm-section-head");
     head.append(element("h4", "", title), element("span", "mm-count", items.length));
     section.append(head);
     const list = element("ul", "mm-relation-list");
     for (const item of items) {
-      const entry = this.#state.catalog.entries.get(item.id);
+      const entry = stateObj.catalog.entries.get(item.id);
       const missing = item.missing ?? item.installed === false;
       const row = element("li", "mm-relation");
       const open = element("button", "mm-relation__open");
       open.type = "button";
       open.dataset.nodeId = item.id;
       open.dataset.action = "select-module";
-      const state = entry ? getState(this.#state.draft, item.id) : false;
+      const state = entry ? getState(stateObj.draft, item.id) : false;
       const dot = element("span", `mm-state-dot ${missing ? "is-missing" : state ? "is-active" : "is-inactive"}`);
       dot.setAttribute("aria-hidden", "true");
       const text = element("span", "mm-relation__text");
@@ -2414,57 +2960,68 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
   /* -------------------------------------------- */
 
   #renderFooter() {
-    const state = this.#state;
+    const state = this.#requireState();
+    const els = this.#requireEls();
     const unsaved = diffDraft(state.catalog, state.draft).length;
     const pending = state.catalog.entries.size
       ? [...state.catalog.entries.values()].filter(entry => entry.configured !== entry.active).length
       : 0;
-    this.#els.save.disabled = !state.editable || state.busy || unsaved === 0;
-    this.#els.discard.disabled = !state.editable || state.busy || unsaved === 0;
-    this.#els.reload.hidden = pending === 0;
-    this.#els.statusDot.className = "mm-status-dot";
+    els.save.disabled = !state.editable || state.busy || unsaved === 0;
+    els.discard.disabled = !state.editable || state.busy || unsaved === 0;
+    els.reload.hidden = pending === 0;
+    els.statusDot.className = "mm-status-dot";
     if (!state.editable) {
-      this.#els.statusText.textContent = l("Footer.ReadOnly");
-      this.#els.statusDot.classList.add("is-readonly");
+      els.statusText.textContent = l("Footer.ReadOnly");
+      els.statusDot.classList.add("is-readonly");
     } else if (state.busy) {
-      this.#els.statusText.textContent = l("Footer.Saving");
-      this.#els.statusDot.classList.add("is-pending");
+      els.statusText.textContent = l("Footer.Saving");
+      els.statusDot.classList.add("is-pending");
     } else if (unsaved) {
-      this.#els.statusText.textContent = plural(unsaved, "Footer.UnsavedOne", "Footer.Unsaved");
-      this.#els.statusDot.classList.add("is-unsaved");
+      els.statusText.textContent = plural(unsaved, "Footer.UnsavedOne", "Footer.Unsaved");
+      els.statusDot.classList.add("is-unsaved");
     } else if (pending) {
-      this.#els.statusText.textContent = plural(pending, "Footer.PendingReloadOne", "Footer.PendingReload");
-      this.#els.statusDot.classList.add("is-pending");
+      els.statusText.textContent = plural(pending, "Footer.PendingReloadOne", "Footer.PendingReload");
+      els.statusDot.classList.add("is-pending");
     } else {
-      this.#els.statusText.textContent = l("Footer.Saved");
-      this.#els.statusDot.classList.add("is-saved");
+      els.statusText.textContent = l("Footer.Saved");
+      els.statusDot.classList.add("is-saved");
     }
   }
 
+  /**
+   * @param {string | undefined} id
+   * @param {string} [control]
+   */
   async #togglePin(id, control = "pin") {
     if (!id) return;
-    const entry = this.#state.catalog.entries.get(id);
+    const state = this.#requireState();
+    const entry = state.catalog.entries.get(id);
     if (!entry) return;
-    const next = new Set(this.#state.pinned);
+    const next = new Set(state.pinned);
     if (next.has(id)) next.delete(id);
     else next.add(id);
-    const previous = this.#state.pinned;
-    this.#state.pinned = next;
-    if (this.#state.scope === "pinned" && next.size === 0) this.#state.scope = "all";
+    const previous = state.pinned;
+    state.pinned = next;
+    if (state.scope === "pinned" && next.size === 0) state.scope = "all";
     this.#refreshAll();
     this.#restoreActionFocus(id, control);
     try {
-      await game.settings.set(MODULE_ID, SETTINGS.PINNED, [...next]);
+      await (typeof game !== "undefined" ? game.settings?.set(MODULE_ID, SETTINGS.PINNED, [...next]) : undefined);
     } catch (error) {
       console.error("mod-manager | Failed to save pinned modules", error);
-      this.#state.pinned = previous;
+      state.pinned = previous;
       this.#refreshAll();
-      ui.notifications.error(l("Notify.PinFailed"));
+      if (typeof ui !== "undefined") ui.notifications?.error(l("Notify.PinFailed"));
     }
   }
 
+  /**
+   * @param {string} id
+   * @param {boolean} next
+   * @param {string} [control]
+   */
   async #requestToggle(id, next, control = "switch") {
-    const state = this.#state;
+    const state = this.#requireState();
     if (!state.editable || state.busy) {
       this.#refreshAll();
       return;
@@ -2515,55 +3072,74 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
     this.#restoreActionFocus(id, control);
   }
 
+  /**
+   * @param {string} id
+   * @param {string} control
+   */
   #restoreActionFocus(id, control) {
+    const els = this.#requireEls();
     const container = control.startsWith("starred-")
-      ? this.#els.starredGrid
+      ? els.starredGrid
       : control.startsWith("details-")
-        ? this.#els.details
+        ? els.details
         : control.startsWith("graph-")
-          ? this.#els.graphSelection
-          : this.#els.catalog;
+          ? els.graphSelection
+          : els.catalog;
     const selector = `[data-node-id="${CSS.escape(id)}"][data-control="${CSS.escape(control)}"]`;
-    const target = container?.querySelector(selector);
+    const target = /** @type {HTMLElement | null | undefined} */ (container?.querySelector(selector));
     if (target) target.focus({preventScroll: true});
     else if (control === "starred-pin") {
-      this.#els.catalog.querySelector(`[data-node-id="${CSS.escape(id)}"] [data-control="pin"]`)?.focus({preventScroll: true});
+      /** @type {HTMLElement | null} */ (els.catalog.querySelector(`[data-node-id="${CSS.escape(id)}"] [data-control="pin"]`))?.focus({preventScroll: true});
     }
   }
 
+  /**
+   * @param {string} id
+   * @param {TogglePlan} plan
+   * @returns {Promise<boolean>}
+   */
   async #confirmCascade(id, plan) {
-    const entry = this.#state.catalog.entries.get(id);
-    const dependents = plan.changes.filter(change => change.reason === "dependent").map(change => this.#state.catalog.entries.get(change.id)?.title ?? change.id);
+    const state = this.#requireState();
+    const entry = state.catalog.entries.get(id);
+    const dependents = plan.changes.filter(change => change.reason === "dependent").map(change => state.catalog.entries.get(change.id)?.title ?? change.id);
     const content = element("div");
     content.append(element("p", "", plural(dependents.length, "Confirm.Cascade.BodyOne", "Confirm.Cascade.Body", {title: entry?.title ?? id})));
     const list = element("ul");
     for (const title of dependents) list.append(element("li", "", title));
     content.append(list);
     content.append(element("p", "mm-dialog-hint", l("Confirm.Cascade.Hint")));
-    return foundry.applications.api.DialogV2.confirm({
+    return Boolean(await foundry.applications.api.DialogV2.confirm({
       modal: true,
       window: {title: l("Confirm.Cascade.Title")},
       content,
       yes: {label: l("Confirm.Cascade.Yes")},
       no: {label: l("Confirm.Cancel"), default: true}
-    });
+    }));
   }
 
+  /**
+   * @param {TogglePlan["conflicts"]} conflicts
+   * @returns {Promise<boolean>}
+   */
   async #confirmConflicts(conflicts) {
     const content = element("div");
     content.append(element("p", "", l("Confirm.Conflicts.Body")));
     const list = element("ul");
     for (const conflict of conflicts) list.append(element("li", "", conflict.title));
     content.append(list);
-    return foundry.applications.api.DialogV2.confirm({
+    return Boolean(await foundry.applications.api.DialogV2.confirm({
       modal: true,
       window: {title: l("Confirm.Conflicts.Title")},
       content,
       yes: {label: l("Confirm.Conflicts.Yes")},
       no: {label: l("Confirm.Cancel"), default: true}
-    });
+    }));
   }
 
+  /**
+   * @param {ColdVaultSealedNotice[]} sealed
+   * @returns {Promise<boolean>}
+   */
   async #confirmColdVault(sealed) {
     const content = element("div");
     content.append(element("p", "", l("Confirm.ColdVault.Body")));
@@ -2577,15 +3153,19 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
     }
     content.append(list);
     content.append(element("p", "mm-dialog-hint", l("Confirm.ColdVault.Hint")));
-    return foundry.applications.api.DialogV2.confirm({
+    return Boolean(await foundry.applications.api.DialogV2.confirm({
       modal: true,
       window: {title: l("Confirm.ColdVault.Title")},
       content,
       yes: {label: l("Confirm.ColdVault.Yes")},
       no: {label: l("Confirm.Cancel"), default: true}
-    });
+    }));
   }
 
+  /**
+   * @param {string} title
+   * @param {string[]} messages
+   */
   #showMessages(title, messages) {
     const content = element("div");
     const list = element("ul");
@@ -2600,7 +3180,7 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
   }
 
   async #discard() {
-    const state = this.#state;
+    const state = this.#requireState();
     if (!diffDraft(state.catalog, state.draft).length) return;
     const proceed = await foundry.applications.api.DialogV2.confirm({
       modal: true,
@@ -2615,7 +3195,7 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
   }
 
   async #save() {
-    const state = this.#state;
+    const state = this.#requireState();
     if (!state.editable || state.busy) return;
     const validation = validateChanges(state.catalog, state.draft);
     if (validation.errors.length) {
@@ -2627,7 +3207,7 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
     this.#renderFooter();
     try {
       const configuration = toConfiguration(state.catalog, state.draft, state.originalConfig);
-      await game.settings.set("core", "moduleConfiguration", configuration);
+      await (typeof game !== "undefined" ? game.settings?.set("core", "moduleConfiguration", configuration) : undefined);
       for (const entry of state.catalog.entries.values()) entry.configured = getState(state.draft, entry.id);
       state.originalConfig = configuration;
       state.draft = createDraft(state.catalog);
@@ -2635,7 +3215,7 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
       await this.#promptReload();
     } catch (error) {
       console.error("mod-manager | Failed to save module configuration", error);
-      ui.notifications.error(l("Notify.SaveFailed"));
+      if (typeof ui !== "undefined") ui.notifications?.error(l("Notify.SaveFailed"));
     } finally {
       state.busy = false;
       this.#renderFooter();
@@ -2643,7 +3223,8 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
   }
 
   async #promptReload() {
-    const pending = [...this.#state.catalog.entries.values()].filter(entry => entry.configured !== entry.active).length;
+    const state = this.#requireState();
+    const pending = [...state.catalog.entries.values()].filter(entry => entry.configured !== entry.active).length;
     if (!pending) return;
     if (this.hasUnsavedChanges()) {
       const discardDraft = await foundry.applications.api.DialogV2.confirm({
@@ -2663,13 +3244,18 @@ export class ModManagerApp extends foundry.applications.api.ApplicationV2 {
       no: {label: l("Reload.Later"), default: true}
     });
     if (!proceed) return;
-    game.socket.emit("reload");
+    if (typeof game !== "undefined") game.socket?.emit("reload");
     foundry.utils.debouncedReload();
   }
 }
 
+/**
+ * @param {ModuleCatalog} catalog
+ * @param {Set<string>} pins
+ * @returns {ModuleEntry | null}
+ */
 function pickFocusEntry(catalog, pins) {
-  const pinned = [...pins].map(id => catalog.entries.get(id)).filter(Boolean);
+  const pinned = [...pins].map(id => catalog.entries.get(id)).filter(/** @returns {entry is ModuleEntry} */ entry => Boolean(entry));
   if (pinned.length) return pinned[0];
   const candidates = [...catalog.entries.values()]
     .filter(entry => entry.active && entry.degree > 0)
@@ -2679,21 +3265,33 @@ function pickFocusEntry(catalog, pins) {
   return active ?? catalog.order[0] ?? null;
 }
 
+/**
+ * @param {unknown} version
+ * @returns {string}
+ */
 function versionLabel(version) {
   const value = String(version ?? "").trim();
   if (!value) return "";
   return value.startsWith("v") ? value : `v${value}`;
 }
 
+/**
+ * @param {ModuleCatalog} catalog
+ * @param {string} id
+ * @returns {number}
+ */
 function catalogDependents(catalog, id) {
   return catalog.dependents.get(id)?.size ?? 0;
 }
 
-/** Open the singleton manager, or focus/refresh an existing window. */
+/**
+ * Open the singleton manager, or focus/refresh an existing window.
+ * @returns {ModManagerApp}
+ */
 export function openModManager() {
   if (activeApp?.rendered) {
     activeApp.render({force: true});
-    activeApp.element?.querySelector(".mm-search input")?.focus();
+    /** @type {HTMLInputElement | null | undefined} */ (activeApp.element?.querySelector(".mm-search input"))?.focus();
     return activeApp;
   }
   activeApp = new ModManagerApp();
