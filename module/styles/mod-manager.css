@@ -1244,6 +1244,46 @@
 
 .mm-dialog-hint { margin: 8px 0 0; color: var(--mm-subtle); font-size: 11px; }
 
+.mm-cold-strip {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 7px 11px;
+  border: 1px solid color-mix(in srgb, var(--mm-blue) 42%, var(--mm-border));
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--mm-blue) 10%, var(--mm-bg-panel));
+  color: var(--mm-text);
+  font-size: 12px;
+}
+.mm-cold-strip[hidden] { display: none; }
+.mm-cold-strip__info {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+  flex: 1 1 260px;
+}
+.mm-cold-strip__info > i { color: var(--mm-blue); flex: 0 0 auto; }
+.mm-cold-strip__skipped { color: var(--mm-subtle); font-size: 11px; }
+.mm-cold-strip__btn { flex: 0 0 auto; }
+
+.mm-cold-confirm-list {
+  max-height: 240px;
+  overflow-y: auto;
+  margin: 6px 0;
+  padding-left: 18px;
+}
+.mm-cold-confirm-subheading {
+  margin: 8px 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--mm-warning);
+}
+
 /* Responsive Container Queries */
 .mod-manager-content { container-type: inline-size; }
 

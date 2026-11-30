@@ -12,6 +12,7 @@ import {
   isColdVaultEffective,
   MODULE_FILTERS,
   normalizeColdVault,
+  planDisableColdVault,
   planToggle,
   selectGroupedModules,
   selectModules,
@@ -42,6 +43,9 @@ import {MODULE_ID, SETTINGS} from "./constants.mjs";
  * @typedef {import('../../types/catalog.d.ts').GraphBounds} GraphBounds
  * @typedef {import('../../types/catalog.d.ts').ViewportTransform} ViewportTransform
  * @typedef {import('../../types/catalog.d.ts').TogglePlan} TogglePlan
+ * @typedef {import('../../types/catalog.d.ts').ColdVaultDisableSkipped} ColdVaultDisableSkipped
+ * @typedef {import('../../types/catalog.d.ts').ColdVaultDisablePlan} ColdVaultDisablePlan
+ * @typedef {import('../../types/foundry.d.ts').ModManagerOpenOptions} ModManagerOpenOptions
  * @typedef {import('../../types/catalog.d.ts').ModuleRelation} ModuleRelation
  * @typedef {HTMLElement | SVGElement} InteractiveElement
  * @typedef {{ control: string, id: string | null, groupId: string | null }} ZoneFocus
@@ -78,6 +82,7 @@ import {MODULE_ID, SETTINGS} from "./constants.mjs";
  *   starredCount: HTMLElement,
  *   starredToggle: HTMLButtonElement,
  *   starredGrid: HTMLElement,
+ *   coldStrip: HTMLElement,
  *   catalog: HTMLElement,
  *   groups: HTMLElement,
  *   flatList: HTMLUListElement,
@@ -512,6 +517,8 @@ export class ModManagerApp extends BaseApplicationV2 {
   #boundKeydown = null;
   /** @type {(() => void) | null} */
   #boundColdVaultChanged = null;
+  /** @type {Promise<void> | null} */
+  #coldVaultHydration = null;
   /** @type {ResizeObserver | null} */
   #resizeObserver = null;
   /** @type {ReturnType<typeof setTimeout> | undefined} */
@@ -609,26 +616,35 @@ export class ModManagerApp extends BaseApplicationV2 {
           this.#state.coldVault = next;
           this.#refreshAll();
         }
-        this.#hydrateColdVault();
+        void this.#hydrateColdVault({force: true});
       };
       Hooks.on("coldFishSnapshotChanged", this.#boundColdVaultChanged);
     }
-    this.#hydrateColdVault();
+    void this.#hydrateColdVault();
     if (state.selectedId) this.#scrollListTo(state.selectedId, {animate: false});
     this.#observeResize();
   }
 
-  #hydrateColdVault() {
+  /**
+   * @param {{ force?: boolean }} [options]
+   * @returns {Promise<void>}
+   */
+  #hydrateColdVault(options = {}) {
     const state = this.#state;
     const loader = readColdVaultApi()?.loadSealedModules;
-    if (!state || typeof loader !== "function") return;
-    Promise.resolve(loader()).then(next => {
+    if (!state || typeof loader !== "function") return Promise.resolve();
+    if (!options.force && this.#coldVaultHydration) return this.#coldVaultHydration;
+    const run = Promise.resolve(loader(options)).then(next => {
       if (!this.rendered || this.#state !== state) return;
       if (coldVaultSignature(next) !== coldVaultSignature(state.coldVault)) {
         state.coldVault = next ?? null;
         this.#refreshAll();
       }
-    }).catch(() => {});
+    }).catch(() => {}).finally(() => {
+      if (this.#coldVaultHydration === run) this.#coldVaultHydration = null;
+    });
+    this.#coldVaultHydration = run;
+    return run;
   }
 
   /** Whether the manager has draft changes that have not been saved. */
@@ -687,6 +703,7 @@ export class ModManagerApp extends BaseApplicationV2 {
       if (typeof Hooks !== "undefined") Hooks?.off?.("coldFishSnapshotChanged", this.#boundColdVaultChanged);
       this.#boundColdVaultChanged = null;
     }
+    this.#coldVaultHydration = null;
     this.#resizeObserver?.disconnect();
     this.#resizeObserver = null;
     clearTimeout(this.#resizeTimer);
@@ -795,6 +812,7 @@ export class ModManagerApp extends BaseApplicationV2 {
       </div>
       <div class="mm-workspace">
         <main class="mm-main">
+          <section class="mm-cold-strip" aria-label="${l("ColdVault.StripLabel")}" hidden></section>
           <section class="mm-starred" aria-label="${l("Pins.Title")}" hidden>
             <header class="mm-starred__head">
               <div class="mm-starred__title">
@@ -890,6 +908,7 @@ export class ModManagerApp extends BaseApplicationV2 {
       starredCount: /** @type {HTMLElement} */ (shell.querySelector(".mm-starred__count")),
       starredToggle: /** @type {HTMLButtonElement} */ (shell.querySelector(".mm-starred__toggle")),
       starredGrid: /** @type {HTMLElement} */ (shell.querySelector(".mm-starred-grid")),
+      coldStrip: /** @type {HTMLElement} */ (shell.querySelector(".mm-cold-strip")),
       catalog: /** @type {HTMLElement} */ (shell.querySelector(".mm-catalog")),
       groups: /** @type {HTMLElement} */ (shell.querySelector(".mm-groups")),
       flatList: /** @type {HTMLUListElement} */ (shell.querySelector(".mm-list--flat")),
@@ -1208,6 +1227,9 @@ export class ModManagerApp extends BaseApplicationV2 {
       case "open-native":
         new foundry.applications.sidebar.apps.ModuleManagement().render({force: true});
         break;
+      case "disable-cold-vault":
+        await this.#requestDisableColdVault();
+        break;
       case "save":
         await this.#save();
         break;
@@ -1320,6 +1342,7 @@ export class ModManagerApp extends BaseApplicationV2 {
     });
     this.#renderFilters();
     this.#renderViewControls();
+    this.#renderColdStrip();
     this.#renderStarred();
     this.#renderCatalog();
     this.#renderDetails();
@@ -1378,6 +1401,58 @@ export class ModManagerApp extends BaseApplicationV2 {
       collapseAll.dataset.tooltip = label;
       const glyph = collapseAll.querySelector("i");
       if (glyph) glyph.className = allCollapsed ? "fa-solid fa-angles-down" : "fa-solid fa-angles-up";
+    }
+  }
+
+  /**
+   * @param {ColdVaultDisableSkipped} item
+   * @returns {string}
+   */
+  #coldVaultSkippedMessage(item) {
+    const blockers = listFormat(item.blockers.map(blocker => blocker.title));
+    if (item.reason === "mandatory") return t("ColdVault.SkippedMandatory", {title: item.title});
+    if (item.reason === "requiredByMandatory") {
+      return t("ColdVault.SkippedRequiredByMandatory", {title: item.title, blockers});
+    }
+    return t("ColdVault.SkippedDependent", {title: item.title, blockers});
+  }
+
+  #renderColdStrip() {
+    const state = this.#requireState();
+    const els = this.#requireEls();
+    const strip = els.coldStrip;
+    strip.replaceChildren();
+    if (!state.coldVaultMap?.size) {
+      strip.hidden = true;
+      return;
+    }
+    const plan = planDisableColdVault(state.catalog, state.draft, {coldVault: state.coldVault});
+    if (!plan.targets.length && !plan.skipped.length) {
+      strip.hidden = true;
+      return;
+    }
+    strip.hidden = false;
+    const info = element("div", "mm-cold-strip__info");
+    info.append(icon("fa-solid fa-snowflake"));
+    if (plan.targets.length) {
+      info.append(element("span", "mm-cold-strip__text", plural(plan.targets.length, "ColdVault.ActiveSummaryOne", "ColdVault.ActiveSummary", {
+        packCount: plan.totalPacks,
+        entryCount: plan.totalEntries
+      })));
+    }
+    if (plan.skipped.length) {
+      info.append(element("span", "mm-cold-strip__skipped", t("ColdVault.SkippedMeta", {count: plan.skipped.length})));
+    }
+    strip.append(info);
+    if (state.editable && plan.targets.length) {
+      const btn = button({
+        action: "disable-cold-vault",
+        iconClass: "fa-solid fa-power-off",
+        label: plural(plan.targets.length, "ColdVault.DisableAllOne", "ColdVault.DisableAll"),
+        className: "mm-button mm-cold-strip__btn"
+      });
+      btn.disabled = state.busy;
+      strip.append(btn);
     }
   }
 
@@ -3163,6 +3238,92 @@ export class ModManagerApp extends BaseApplicationV2 {
   }
 
   /**
+   * @param {ColdVaultDisablePlan} plan
+   * @returns {Promise<boolean>}
+   */
+  async #confirmDisableColdVault(plan) {
+    const content = element("div");
+    content.append(element("p", "", plural(plan.targets.length, "Confirm.ColdVaultDisable.BodyOne", "Confirm.ColdVaultDisable.Body", {
+      packCount: plan.totalPacks,
+      entryCount: plan.totalEntries
+    })));
+    const list = element("ul", "mm-cold-confirm-list");
+    for (const item of plan.targets) {
+      const meta = t("Confirm.ColdVault.ItemMeta", {packCount: item.packCount, entryCount: item.entryCount});
+      list.append(element("li", "", `${item.title} (${meta})`));
+    }
+    content.append(list);
+    if (plan.skipped.length) {
+      content.append(element("p", "mm-cold-confirm-subheading", l("Confirm.ColdVaultDisable.SkippedHeading")));
+      const skippedList = element("ul", "mm-cold-confirm-list");
+      for (const skipped of plan.skipped) {
+        skippedList.append(element("li", "", this.#coldVaultSkippedMessage(skipped)));
+      }
+      content.append(skippedList);
+    }
+    content.append(element("p", "mm-dialog-hint", l("Confirm.ColdVaultDisable.Hint")));
+    return Boolean(await foundry.applications.api.DialogV2.confirm({
+      modal: true,
+      window: {title: l("Confirm.ColdVaultDisable.Title")},
+      content,
+      yes: {label: l("Confirm.ColdVaultDisable.Yes")},
+      no: {label: l("Confirm.Cancel"), default: true}
+    }));
+  }
+
+  async #requestDisableColdVault() {
+    const state = this.#requireState();
+    const els = this.#requireEls();
+    if (!state.editable) {
+      if (typeof ui !== "undefined") ui.notifications?.error?.(l("Footer.ReadOnly"));
+      return;
+    }
+    if (state.busy) return;
+    const plan = planDisableColdVault(state.catalog, state.draft, {coldVault: state.coldVault});
+    if (!plan.targets.length) {
+      if (plan.skipped.length) {
+        this.#showMessages(l("ColdVault.AllSkippedTitle"), plan.skipped.map(item => this.#coldVaultSkippedMessage(item)));
+      } else if (typeof ui !== "undefined") {
+        ui.notifications?.info?.(l("ColdVault.NothingToDisable"));
+      }
+      return;
+    }
+    const proceed = await this.#confirmDisableColdVault(plan);
+    if (!proceed) return;
+    state.draft = applyPlan(state.draft, plan);
+    this.#refreshAll();
+    els.save?.focus?.({preventScroll: true});
+  }
+
+  /**
+   * Apply caller-requested filter, search query, or one-shot actions after rendering.
+   * @param {ModManagerOpenOptions} [options]
+   * @returns {Promise<void>}
+   */
+  async applyOpenOptions(options = {}) {
+    if (!this.rendered || !this.#state || !this.#els) return;
+    const state = this.#state;
+    const els = this.#els;
+    let changed = false;
+    if (options.filter && MODULE_FILTERS.includes(options.filter) && state.filter !== options.filter) {
+      state.filter = options.filter;
+      changed = true;
+    }
+    if (typeof options.query === "string" && state.query !== options.query) {
+      state.query = options.query;
+      els.search.value = state.query;
+      els.clear.hidden = !state.query;
+      els.kbdHint.hidden = Boolean(state.query);
+      changed = true;
+    }
+    if (changed) this.#refreshAll();
+    if (options.action === "disable-cold-vault") {
+      await (this.#coldVaultHydration ?? this.#hydrateColdVault());
+      await this.#requestDisableColdVault();
+    }
+  }
+
+  /**
    * @param {string} title
    * @param {string[]} messages
    */
@@ -3297,4 +3458,25 @@ export function openModManager() {
   activeApp = new ModManagerApp();
   activeApp.render({force: true});
   return activeApp;
+}
+
+/**
+ * Open or focus Mod Manager and await post-render options or batch actions.
+ * @param {ModManagerOpenOptions} [options]
+ * @returns {Promise<ModManagerApp>}
+ */
+export async function openModManagerAsync(options = {}) {
+  let app = activeApp?.rendered ? activeApp : null;
+  if (!app) {
+    app = new ModManagerApp();
+    activeApp = app;
+  }
+  await app.render({force: true});
+  if (app.rendered) {
+    await app.applyOpenOptions(options);
+    if (!options?.action) {
+      /** @type {HTMLInputElement | null | undefined} */ (app.element?.querySelector(".mm-search input"))?.focus();
+    }
+  }
+  return app;
 }

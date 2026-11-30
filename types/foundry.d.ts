@@ -4,7 +4,18 @@
  * Kept outside module/ so release archives remain zero-build native ESM.
  */
 
-import type { ColdVaultState } from "./catalog.d.ts";
+import type { ColdVaultState, ModuleFilter } from "./catalog.d.ts";
+
+export interface ModManagerOpenOptions {
+  filter?: ModuleFilter;
+  query?: string;
+  action?: "disable-cold-vault" | null;
+}
+
+export interface ModManagerApi {
+  readonly apiVersion: 1;
+  open(options?: ModManagerOpenOptions): Promise<unknown>;
+}
 
 export type WindowPositionSetting = {
   left?: number;
@@ -15,7 +26,9 @@ export type WindowPositionSetting = {
 
 declare module "fvtt-types/configuration" {
   interface ModuleConfig {
-    "mod-manager": {};
+    "mod-manager": {
+      api?: ModManagerApi;
+    };
     "cold-fish": {
       api?: {
         getSealedModules?: () => ColdVaultState | null | undefined;

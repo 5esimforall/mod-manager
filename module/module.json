@@ -2,7 +2,7 @@
   "id": "mod-manager",
   "title": "Mod Manager · 模组管理器",
   "description": "A dependency-aware module manager with a visual relationship map, search, per-user pins and safe enable/disable planning.",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "compatibility": {
     "minimum": "13",
     "verified": "13.351",

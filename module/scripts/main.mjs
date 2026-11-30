@@ -1,6 +1,6 @@
 // @ts-check
 
-import {ModManagerApp, openModManager} from "./app.mjs";
+import {ModManagerApp, openModManager, openModManagerAsync} from "./app.mjs";
 import {MODULE_ID, SETTINGS} from "./constants.mjs";
 
 /** @param {string} key */
@@ -77,6 +77,14 @@ Hooks.once("init", () => {
       return true;
     }
   });
+
+  const mod = game.modules?.get(MODULE_ID);
+  if (mod?.active) {
+    mod.api = {
+      apiVersion: 1,
+      open: openModManagerAsync
+    };
+  }
 });
 
 Hooks.on("renderSettings", (_app, html) => {

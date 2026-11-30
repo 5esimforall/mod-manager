@@ -13,6 +13,7 @@ import {
   matchesQuery,
   normalizeColdVault,
   pendingReloadIds,
+  planDisableColdVault,
   planToggle,
   queryTokens,
   safeLocale,
@@ -619,4 +620,78 @@ test("cold vault sealed metadata warns only when active alongside Cold Fish and 
   switchOverDraft.set("cold-fish", false);
   const switchOverPlan = planToggle(catalog, switchOverDraft, "sealed-addon", true, {coldVault});
   assert.deepEqual(switchOverPlan.sealed, []);
+});
+
+test("planDisableColdVault batches safe sealed modules and protects mandatory or active external dependents", () => {
+  const catalog = catalogOf([
+    mod("cold-fish", {active: true}),
+    mod("sealed-solo", {title: "Sealed Solo", active: true}),
+    mod("sealed-base", {title: "Sealed Base", active: true}),
+    mod("sealed-addon", {title: "Sealed Addon", active: true, relationships: {requires: [relation("sealed-base")]}}),
+    mod("sealed-mand", {title: "Sealed Mandatory", active: true}),
+    mod("sealed-mid", {title: "Sealed Mid", active: true}),
+    mod("sealed-leaf-hot", {title: "Sealed Leaf Hot", active: true, relationships: {requires: [relation("sealed-mid")]}}),
+    mod("hot-consumer", {title: "Hot Consumer", active: true, relationships: {requires: [relation("sealed-leaf-hot")]}}),
+    mod("sealed-off", {title: "Sealed Off", active: false})
+  ], {
+    configured: {
+      "cold-fish": true,
+      "sealed-solo": true,
+      "sealed-base": true,
+      "sealed-addon": true,
+      "sealed-mand": true,
+      "sealed-mid": true,
+      "sealed-leaf-hot": true,
+      "hot-consumer": true,
+      "sealed-off": false
+    },
+    world: {relationships: {requires: [{id: "sealed-mand", type: "module"}]}}
+  });
+
+  const coldVault = {
+    active: true,
+    snapshotId: "snap-batch",
+    modules: [
+      {moduleId: "sealed-solo", title: "Sealed Solo", packCount: 2, entryCount: 30, collections: []},
+      {moduleId: "sealed-base", title: "Sealed Base", packCount: 1, entryCount: 10, collections: []},
+      {moduleId: "sealed-addon", title: "Sealed Addon", packCount: 3, entryCount: 40, collections: []},
+      {moduleId: "sealed-mand", title: "Sealed Mandatory", packCount: 1, entryCount: 5, collections: []},
+      {moduleId: "sealed-mid", title: "Sealed Mid", packCount: 1, entryCount: 8, collections: []},
+      {moduleId: "sealed-leaf-hot", title: "Sealed Leaf Hot", packCount: 1, entryCount: 9, collections: []},
+      {moduleId: "sealed-off", title: "Sealed Off", packCount: 4, entryCount: 80, collections: []}
+    ]
+  };
+
+  const draft = createDraft(catalog);
+  const plan = planDisableColdVault(catalog, draft, {coldVault});
+  assert.equal(plan.ok, true);
+  assert.deepEqual(plan.targets.map(item => item.id), ["sealed-addon", "sealed-base", "sealed-solo"]);
+  assert.equal(plan.totalPacks, 6);
+  assert.equal(plan.totalEntries, 80);
+  assert.deepEqual(
+    plan.skipped.map(item => ({id: item.id, reason: item.reason, blockers: item.blockers.map(b => b.id)})),
+    [
+      {id: "sealed-leaf-hot", reason: "activeDependent", blockers: ["hot-consumer"]},
+      {id: "sealed-mand", reason: "mandatory", blockers: []},
+      {id: "sealed-mid", reason: "activeDependent", blockers: ["hot-consumer"]}
+    ]
+  );
+
+  // Applying the plan produces a valid draft with zero new validation errors.
+  const nextDraft = applyPlan(draft, plan);
+  assert.equal(validateChanges(catalog, nextDraft).errors.length, 0);
+
+  // Once applied, zero disableable targets remain (only skipped items).
+  const followUp = planDisableColdVault(catalog, nextDraft, {coldVault});
+  assert.equal(followUp.ok, false);
+  assert.equal(followUp.targets.length, 0);
+  assert.equal(followUp.skipped.length, 3);
+
+  // Inactive Cold Fish disables the planner cleanly.
+  const withoutColdFish = new Map(draft);
+  withoutColdFish.set("cold-fish", false);
+  const disabledPlan = planDisableColdVault(catalog, withoutColdFish, {coldVault});
+  assert.equal(disabledPlan.ok, true);
+  assert.deepEqual(disabledPlan.targets, []);
+  assert.deepEqual(disabledPlan.skipped, []);
 });

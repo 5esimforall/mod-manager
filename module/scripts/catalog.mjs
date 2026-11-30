@@ -31,6 +31,9 @@
  * @typedef {import('../../types/catalog.d.ts').DraftReportEntry} DraftReportEntry
  * @typedef {import('../../types/catalog.d.ts').ToggleChange} ToggleChange
  * @typedef {import('../../types/catalog.d.ts').TogglePlan} TogglePlan
+ * @typedef {import('../../types/catalog.d.ts').ColdVaultDisableTarget} ColdVaultDisableTarget
+ * @typedef {import('../../types/catalog.d.ts').ColdVaultDisableSkipped} ColdVaultDisableSkipped
+ * @typedef {import('../../types/catalog.d.ts').ColdVaultDisablePlan} ColdVaultDisablePlan
  * @typedef {import('../../types/catalog.d.ts').ProjectedGroupItem} ProjectedGroupItem
  * @typedef {import('../../types/catalog.d.ts').ProjectedModuleGroup} ProjectedModuleGroup
  * @typedef {import('../../types/catalog.d.ts').ModuleCounts} ModuleCounts
@@ -1699,9 +1702,118 @@ function planDisable(catalog, draft, entry) {
 }
 
 /**
+ * Plan a dependency-safe batch disable for currently enabled modules already sealed in Cold Vault.
+ *
+ * A sealed module is skipped when mandatory or required by any active module outside the sealed set.
+ * Transitive sealed-only dependents are included alongside their dependencies so disabling them
+ * leaves the draft valid without silently touching non-sealed active modules.
+ *
+ * @param {ModuleCatalog} catalog
+ * @param {DraftState} draft
+ * @param {PlanToggleOptions} [options]
+ * @returns {ColdVaultDisablePlan}
+ */
+export function planDisableColdVault(catalog, draft, options = {}) {
+  const coldVault = isColdVaultEffective(catalog, draft) ? normalizeColdVault(options?.coldVault) : new Map();
+  if (!coldVault.size) {
+    return {ok: true, changes: [], targets: [], skipped: [], totalPacks: 0, totalEntries: 0};
+  }
+
+  const candidates = [...catalog.entries.values()]
+    .filter(entry => coldVault.has(entry.id) && getState(draft, entry.id))
+    .sort((a, b) => a.title.localeCompare(b.title, catalog.locale));
+
+  /** @type {ToggleChange[]} */
+  const changes = [];
+  /** @type {ColdVaultDisableTarget[]} */
+  const targets = [];
+  /** @type {ColdVaultDisableSkipped[]} */
+  const skipped = [];
+
+  for (const entry of candidates) {
+    if (entry.mandatory) {
+      skipped.push({id: entry.id, title: entry.title, reason: "mandatory", blockers: []});
+      continue;
+    }
+
+    const queue = [entry.id];
+    const seen = new Set([entry.id]);
+    /** @type {Map<string, { id: string, title: string }>} */
+    const mandatoryBlockers = new Map();
+    /** @type {Map<string, { id: string, title: string }>} */
+    const externalBlockers = new Map();
+
+    while (queue.length) {
+      const current = queue.shift();
+      if (current === undefined) continue;
+      for (const dependentId of catalog.dependents.get(current) ?? []) {
+        if (seen.has(dependentId) || !getState(draft, dependentId)) continue;
+        seen.add(dependentId);
+        const dependent = catalog.entries.get(dependentId);
+        if (!dependent) continue;
+        if (dependent.mandatory) {
+          mandatoryBlockers.set(dependent.id, {id: dependent.id, title: dependent.title});
+        } else if (!coldVault.has(dependent.id)) {
+          externalBlockers.set(dependent.id, {id: dependent.id, title: dependent.title});
+        }
+        queue.push(dependentId);
+      }
+    }
+
+    const sortBlockers = (/** @type {Map<string, { id: string, title: string }>} */ map) =>
+      [...map.values()].sort((a, b) => a.title.localeCompare(b.title, catalog.locale));
+
+    if (mandatoryBlockers.size) {
+      skipped.push({
+        id: entry.id,
+        title: entry.title,
+        reason: "requiredByMandatory",
+        blockers: sortBlockers(mandatoryBlockers)
+      });
+      continue;
+    }
+
+    if (externalBlockers.size) {
+      skipped.push({
+        id: entry.id,
+        title: entry.title,
+        reason: "activeDependent",
+        blockers: sortBlockers(externalBlockers)
+      });
+      continue;
+    }
+
+    const info = coldVault.get(entry.id);
+    changes.push({id: entry.id, next: false, reason: "root"});
+    targets.push({
+      id: entry.id,
+      title: entry.title,
+      packCount: info?.packCount ?? entry.packCount ?? 0,
+      entryCount: info?.entryCount ?? 0
+    });
+  }
+
+  let totalPacks = 0;
+  let totalEntries = 0;
+  for (const target of targets) {
+    totalPacks += target.packCount;
+    totalEntries += target.entryCount;
+  }
+
+  return {
+    ok: targets.length > 0 || skipped.length === 0,
+    changes,
+    targets,
+    skipped,
+    totalPacks,
+    totalEntries
+  };
+}
+
+/**
  * Apply a plan to a copy of the draft.
  * @param {DraftState} draft
- * @param {TogglePlan} plan
+ * @param {{ changes: ToggleChange[] }} plan
  * @returns {Map<string, boolean>}
  */
 export function applyPlan(draft, plan) {

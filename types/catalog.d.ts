@@ -168,6 +168,31 @@ export interface TogglePlan {
   sealed?: ColdVaultSealedNotice[];
 }
 
+export interface ColdVaultDisableTarget {
+  id: string;
+  title: string;
+  packCount: number;
+  entryCount: number;
+}
+
+export type ColdVaultDisableSkipReason = "mandatory" | "requiredByMandatory" | "activeDependent";
+
+export interface ColdVaultDisableSkipped {
+  id: string;
+  title: string;
+  reason: ColdVaultDisableSkipReason;
+  blockers: Array<{ id: string; title: string }>;
+}
+
+export interface ColdVaultDisablePlan {
+  ok: boolean;
+  changes: ToggleChange[];
+  targets: ColdVaultDisableTarget[];
+  skipped: ColdVaultDisableSkipped[];
+  totalPacks: number;
+  totalEntries: number;
+}
+
 export interface GraphNodeInput {
   id: string;
   title?: string | null;

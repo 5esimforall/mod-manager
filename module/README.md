@@ -60,6 +60,11 @@
 
 ## 版本记录
 
+### 0.2.1
+
+- 新增 Cold Vault 顶部提示条（`.mm-cold-strip`）与 `planDisableColdVault` 批量安全停用规划：一键将已封存且无必需或非封存活跃依赖的冷库模组纳入停用计划并弹出确认清单，受依赖保护的模组列出阻塞方并跳过。
+- 暴露 `game.modules.get("mod-manager").api`（`apiVersion: 1`，含 `open(options?)` 异步打开并执行 `"disable-cold-vault"` 等一次性动作）。
+
 ### 0.2.0
 
 - 工具栏合并为一行，目录默认占满单栏，详情按需打开，待重载提示与操作收拢至页脚。

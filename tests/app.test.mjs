@@ -132,7 +132,7 @@ globalThis.game = {
 
 globalThis.ui = {notifications: {error: message => messages.push(message), info: message => messages.push(message)}};
 
-const {ModManagerApp} = await import("../module/scripts/app.mjs");
+const {ModManagerApp, openModManagerAsync} = await import("../module/scripts/app.mjs");
 
 function mod(id, overrides = {}) {
   return {
@@ -966,4 +966,84 @@ test("explicit jumps scroll smoothly only when offscreen, pulse target row, and 
     window.matchMedia = originalMatchMedia;
     dom.window.HTMLElement.prototype.getBoundingClientRect = originalGetRect;
   }
+});
+
+test("cold vault batch strip plans safe disables cleanly and supports openModManagerAsync action", async () => {
+  const sealedState = {
+    active: true,
+    snapshotId: "snap-batch",
+    contentHash: "hash-batch",
+    modules: [
+      {moduleId: "sealed-safe-a", title: "Sealed Safe A", packCount: 2, entryCount: 25, collections: ["sealed-safe-a.items"]},
+      {moduleId: "sealed-safe-b", title: "Sealed Safe B", packCount: 3, entryCount: 45, collections: ["sealed-safe-b.spells"]},
+      {moduleId: "sealed-blocked", title: "Sealed Blocked", packCount: 1, entryCount: 12, collections: ["sealed-blocked.misc"]}
+    ]
+  };
+  let hydrated = false;
+  reset([
+    mod("cold-fish", {
+      active: true,
+      api: {
+        getSealedModules: () => (hydrated ? sealedState : {active: false, snapshotId: null, contentHash: null, modules: []}),
+        loadSealedModules: async () => {
+          hydrated = true;
+          return sealedState;
+        }
+      }
+    }),
+    mod("sealed-safe-a", {title: "Sealed Safe A", active: true}),
+    mod("sealed-safe-b", {title: "Sealed Safe B", active: true}),
+    mod("sealed-blocked", {title: "Sealed Blocked", active: true}),
+    mod("hot-user", {title: "Hot User", active: true, relationships: {requires: [{id: "sealed-blocked"}]}})
+  ], {
+    "cold-fish": true,
+    "sealed-safe-a": true,
+    "sealed-safe-b": true,
+    "sealed-blocked": true,
+    "hot-user": true
+  });
+
+  // Read-only user sees no batch disable button on strip.
+  const prevCan = game.user.can;
+  game.user.can = () => false;
+  const readonlyApp = await render();
+  await nextTurn();
+  const readonlyStrip = readonlyApp.element.querySelector(".mm-cold-strip");
+  assert.equal(readonlyStrip.hidden, false);
+  assert.equal(readonlyStrip.querySelector('[data-action="disable-cold-vault"]'), null);
+  await readonlyApp.close({allowUnsaved: true});
+  game.user.can = prevCan;
+
+  // openModManagerAsync with action hydrates Cold Vault and shows confirmation; cancel keeps draft clean.
+  hydrated = false;
+  dialogConfirm = false;
+  const app = await openModManagerAsync({action: "disable-cold-vault"});
+  assert.equal(confirmations.length, 1);
+  assert.equal(confirmations[0].window.title, "Plan disabling Cold Vault modules?");
+  assert.match(confirmations[0].content.textContent, /Sealed Safe A/);
+  assert.match(confirmations[0].content.textContent, /Sealed Safe B/);
+  assert.match(confirmations[0].content.textContent, /Sealed Blocked/);
+  assert.match(confirmations[0].content.textContent, /Hot User/);
+  assert.equal(app.hasUnsavedChanges(), false);
+
+  const strip = app.element.querySelector(".mm-cold-strip");
+  assert.equal(strip.hidden, false);
+  assert.match(strip.textContent, /2 sealed module/);
+  assert.match(strip.textContent, /1 kept enabled/);
+  const btn = strip.querySelector('[data-action="disable-cold-vault"]');
+  assert.ok(btn);
+
+  // Confirming disables safe sealed modules in draft while protecting blocked one and enabling Save.
+  dialogConfirm = true;
+  btn.click();
+  await nextTurn();
+  assert.equal(row(app, "sealed-safe-a").querySelector("input").checked, false);
+  assert.equal(row(app, "sealed-safe-b").querySelector("input").checked, false);
+  assert.equal(row(app, "sealed-blocked").querySelector("input").checked, true);
+  assert.equal(app.element.querySelector('[data-action="save"]').disabled, false);
+  assert.equal(app.element.querySelector(".mm-cold-strip").hidden, false);
+  assert.equal(app.element.querySelector('[data-action="disable-cold-vault"]'), null);
+  assert.match(app.element.querySelector(".mm-cold-strip").textContent, /1 kept enabled/);
+
+  await app.close({allowUnsaved: true});
 });
