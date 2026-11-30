@@ -49,6 +49,8 @@ import {MODULE_ID, SETTINGS} from "./constants.mjs";
  * @typedef {import('../../types/catalog.d.ts').ModuleRelation} ModuleRelation
  * @typedef {HTMLElement | SVGElement} InteractiveElement
  * @typedef {{ control: string, id: string | null, groupId: string | null }} ZoneFocus
+ * @typedef {{ zone: "starred" | "row" | "group", id: string, relTop: number }} MainScrollAnchor
+ * @typedef {{ scrollTop: number, anchors: MainScrollAnchor[] }} MainScrollSnapshot
  * @typedef {{
  *   type: "node",
  *   id: string,
@@ -527,6 +529,7 @@ export class ModManagerApp extends BaseApplicationV2 {
   #positionTimer = undefined;
   /** @type {ReturnType<typeof setTimeout> | undefined} */
   #arriveTimer = undefined;
+  #renderedCatalogQuery = "";
 
   /** @returns {ModManagerState} */
   #requireState() {
@@ -614,7 +617,7 @@ export class ModManagerApp extends BaseApplicationV2 {
         const next = readColdVaultSync();
         if (coldVaultSignature(next) !== coldVaultSignature(this.#state.coldVault)) {
           this.#state.coldVault = next;
-          this.#refreshAll();
+          this.#refreshAll({preserveScroll: true});
         }
         void this.#hydrateColdVault({force: true});
       };
@@ -638,7 +641,7 @@ export class ModManagerApp extends BaseApplicationV2 {
       if (!this.rendered || this.#state !== state) return;
       if (coldVaultSignature(next) !== coldVaultSignature(state.coldVault)) {
         state.coldVault = next ?? null;
-        this.#refreshAll();
+        this.#refreshAll({preserveScroll: true});
       }
     }).catch(() => {}).finally(() => {
       if (this.#coldVaultHydration === run) this.#coldVaultHydration = null;
@@ -784,6 +787,7 @@ export class ModManagerApp extends BaseApplicationV2 {
     this.#positions = null;
     this.#bounds = null;
     this.#layoutSignature = "";
+    this.#renderedCatalogQuery = "";
   }
 
   /* -------------------------------------------- */
@@ -947,15 +951,33 @@ export class ModManagerApp extends BaseApplicationV2 {
       this.#refreshResults();
       /** @type {HTMLElement | null} */ (els.filters.querySelector(`[data-filter="${state.filter}"]`))?.focus({preventScroll: true});
     });
+    els.shell.addEventListener("mousedown", event => {
+      if (event.button === 0 && closestInteractive(event.target, ".mm-row__switch, .mm-details-switch")) {
+        event.preventDefault();
+      }
+    });
     els.shell.addEventListener("change", event => {
       const input = /** @type {HTMLInputElement | null} */ (closestInteractive(event.target, 'input[data-action="toggle-module"]'));
       if (input?.dataset.nodeId) {
         const control = input.dataset.control ?? "switch";
-        this.#requestToggle(input.dataset.nodeId, input.checked, control);
+        void this.#requestToggle(input.dataset.nodeId, input.checked, control);
       }
     });
     els.shell.addEventListener("click", event => {
       if (event.defaultPrevented) return;
+      const switchLabel = closestInteractive(event.target, ".mm-row__switch, .mm-details-switch");
+      if (switchLabel) {
+        const input = /** @type {HTMLInputElement | null} */ (switchLabel.querySelector('input[data-action="toggle-module"]'));
+        if (event.target === input) return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (!input || input.disabled || !input.dataset.nodeId) return;
+        const next = !input.checked;
+        input.checked = next;
+        input.focus({preventScroll: true});
+        void this.#requestToggle(input.dataset.nodeId, next, input.dataset.control ?? "switch");
+        return;
+      }
       const actionTarget = closestInteractive(event.target, "[data-action]");
       if (actionTarget && actionTarget.dataset.action === "toggle-module") return;
       if (actionTarget) {
@@ -964,7 +986,7 @@ export class ModManagerApp extends BaseApplicationV2 {
           event.preventDefault();
           event.stopPropagation();
           const control = actionTarget.dataset.control ?? "pin";
-          this.#togglePin(actionTarget.dataset.nodeId ?? closestInteractive(actionTarget, "[data-node-id]")?.dataset.nodeId, control);
+          void this.#togglePin(actionTarget.dataset.nodeId ?? closestInteractive(actionTarget, "[data-node-id]")?.dataset.nodeId, control);
           return;
         }
         event.preventDefault();
@@ -972,7 +994,6 @@ export class ModManagerApp extends BaseApplicationV2 {
         void this.#handleAction(action, actionTarget);
         return;
       }
-      if (closestInteractive(event.target, ".mm-row__switch, .mm-details-switch")) return;
       const node = closestInteractive(event.target, "[data-node-id]");
       if (node && !els.graphOverlay.contains(node) && node.dataset.nodeId) {
         const anchor = closestInteractive(node, ".mm-row");
@@ -1181,7 +1202,7 @@ export class ModManagerApp extends BaseApplicationV2 {
           const focus = pickFocusEntry(state.catalog, state.pinned);
           if (focus) state.selectedId = focus.id;
         }
-        this.#refreshAll();
+        this.#refreshAll({preserveScroll: true});
         break;
       }
       case "scope-pinned":
@@ -1320,8 +1341,16 @@ export class ModManagerApp extends BaseApplicationV2 {
   /*  Refresh orchestration                       */
   /* -------------------------------------------- */
 
-  #refreshAll() {
+  /**
+   * @param {{
+   *   preserveScroll?: boolean,
+   *   anchorId?: string | null,
+   *   anchorZone?: "starred" | "catalog" | null
+   * }} [options]
+   */
+  #refreshAll({preserveScroll = false, anchorId = null, anchorZone = null} = {}) {
     const state = this.#requireState();
+    const scrollSnapshot = preserveScroll ? this.#captureMainScrollSnapshot(anchorId, anchorZone) : null;
     state.coldVaultMap = isColdVaultEffective(state.catalog, state.draft)
       ? normalizeColdVault(state.coldVault)
       : new Map();
@@ -1347,10 +1376,122 @@ export class ModManagerApp extends BaseApplicationV2 {
     this.#renderCatalog();
     this.#renderDetails();
     this.#renderFooter();
+    if (scrollSnapshot) this.#restoreMainScrollSnapshot(scrollSnapshot);
     if (state.graphOpen) {
       this.#refreshGraph();
       this.#renderGraphSelection();
       this.#syncGraphControls();
+    }
+  }
+
+  /**
+   * @param {string | null} anchorId
+   * @param {"starred" | "catalog" | null} anchorZone
+   * @returns {MainScrollSnapshot | null}
+   */
+  #captureMainScrollSnapshot(anchorId, anchorZone) {
+    const els = this.#requireEls();
+    const main = els.main;
+    if (!main) return null;
+    const scrollTop = main.scrollTop;
+    const mainRect = main.getBoundingClientRect();
+    /** @type {MainScrollAnchor[]} */
+    const anchors = [];
+    if (mainRect.height > 0) {
+      if (anchorId && anchorZone === "starred" && !els.starred.hidden && !els.starredGrid.hidden) {
+        const card = /** @type {HTMLElement | null} */ (
+          els.starredGrid.querySelector(`.mm-starred-card[data-node-id="${CSS.escape(anchorId)}"]`)
+        );
+        const rect = card?.getBoundingClientRect();
+        if (rect && rect.height > 0) {
+          anchors.push({zone: "starred", id: anchorId, relTop: rect.top - mainRect.top});
+        }
+      }
+      /** @type {number | null} */
+      let anchorTop = null;
+      if (anchorId && anchorZone === "catalog") {
+        const row = /** @type {HTMLElement | null} */ (
+          els.catalog.querySelector(`.mm-row[data-node-id="${CSS.escape(anchorId)}"]`)
+        );
+        const rect = row?.getBoundingClientRect();
+        if (rect && rect.height > 0) {
+          anchorTop = rect.top;
+          anchors.push({zone: "row", id: anchorId, relTop: rect.top - mainRect.top});
+        }
+      }
+      if (scrollTop > 0 || anchorZone === "catalog") {
+        /** @type {MainScrollAnchor[]} */
+        const above = [];
+        /** @type {MainScrollAnchor[]} */
+        const below = [];
+        for (const node of els.catalog.querySelectorAll(".mm-row")) {
+          const row = /** @type {HTMLElement} */ (node);
+          const id = row.dataset.nodeId;
+          if (!id || (anchorZone === "catalog" && id === anchorId)) continue;
+          const rect = row.getBoundingClientRect();
+          if (rect.height <= 0 || rect.bottom <= mainRect.top || rect.top >= mainRect.bottom) continue;
+          const item = /** @type {MainScrollAnchor} */ ({zone: "row", id, relTop: rect.top - mainRect.top});
+          if (anchorTop !== null && rect.top < anchorTop) above.push(item);
+          else below.push(item);
+        }
+        if (anchorTop !== null) {
+          above.reverse();
+          anchors.push(...above, ...below);
+        } else {
+          anchors.push(...below);
+        }
+        for (const node of els.groups.querySelectorAll(".mm-group")) {
+          const group = /** @type {HTMLElement} */ (node);
+          const id = group.dataset.groupId;
+          if (!id) continue;
+          const rect = group.getBoundingClientRect();
+          if (rect.height <= 0 || rect.bottom <= mainRect.top || rect.top >= mainRect.bottom) continue;
+          anchors.push({zone: "group", id, relTop: rect.top - mainRect.top});
+        }
+      }
+    }
+    return {scrollTop, anchors};
+  }
+
+  /** @param {MainScrollSnapshot} snapshot */
+  #restoreMainScrollSnapshot(snapshot) {
+    const state = this.#requireState();
+    const els = this.#requireEls();
+    const main = els.main;
+    if (!main) return;
+    const mainRect = main.getBoundingClientRect();
+    if (snapshot.anchors.length && mainRect.height > 0) {
+      for (const anchor of snapshot.anchors) {
+        /** @type {HTMLElement | null} */
+        let target = null;
+        if (anchor.zone === "starred") {
+          if (!els.starred.hidden && !els.starredGrid.hidden) {
+            target = /** @type {HTMLElement | null} */ (
+              els.starredGrid.querySelector(`.mm-starred-card[data-node-id="${CSS.escape(anchor.id)}"]`)
+            );
+          }
+        } else if (anchor.zone === "row") {
+          target = /** @type {HTMLElement | null} */ (
+            els.catalog.querySelector(`.mm-row[data-node-id="${CSS.escape(anchor.id)}"]`)
+          );
+        } else if (anchor.zone === "group" && !els.groups.hidden) {
+          target = /** @type {HTMLElement | null} */ (
+            els.groups.querySelector(`.mm-group[data-group-id="${CSS.escape(anchor.id)}"]`)
+          );
+        }
+        const afterRect = target?.getBoundingClientRect();
+        if (!afterRect || afterRect.height <= 0) continue;
+        const delta = (afterRect.top - mainRect.top) - anchor.relTop;
+        if (Math.abs(delta) >= 0.5) {
+          main.scrollTop = Math.max(0, main.scrollTop + delta);
+        }
+        return;
+      }
+    }
+    if (state.selection.matched.length > 0 && main.scrollTop !== snapshot.scrollTop) {
+      const hasScrollBox = main.scrollHeight > 0 || main.clientHeight > 0;
+      const maxScroll = Math.max(0, main.scrollHeight - main.clientHeight);
+      main.scrollTop = hasScrollBox ? Math.max(0, Math.min(maxScroll, snapshot.scrollTop)) : snapshot.scrollTop;
     }
   }
 
@@ -1494,10 +1635,8 @@ export class ModManagerApp extends BaseApplicationV2 {
     const state = this.#requireState();
     const els = this.#requireEls();
     const {catalog, pinned, draft, report, filter, starredCollapsed, selectedId} = state;
-    const focus = this.#captureZoneFocus(els.starred);
     const section = els.starred;
     const grid = els.starredGrid;
-    grid.replaceChildren();
 
     const entries = [...pinned]
       .map(id => catalog.entries.get(id))
@@ -1506,6 +1645,7 @@ export class ModManagerApp extends BaseApplicationV2 {
 
     if (!entries.length || filter === "pinned") {
       section.hidden = true;
+      grid.replaceChildren();
       return;
     }
 
@@ -1518,8 +1658,37 @@ export class ModManagerApp extends BaseApplicationV2 {
 
     els.starredCount.textContent = String(entries.length);
 
-    if (starredCollapsed) return;
+    if (starredCollapsed) {
+      grid.replaceChildren();
+      return;
+    }
 
+    const existingCards = Array.from(grid.children);
+    const canSyncInPlace = existingCards.length === entries.length && existingCards.every((node, index) => {
+      const card = /** @type {HTMLElement} */ (node);
+      return card.classList.contains("mm-starred-card") && card.dataset.nodeId === entries[index].id;
+    });
+
+    if (canSyncInPlace) {
+      for (const [index, entry] of entries.entries()) {
+        const card = /** @type {HTMLElement} */ (existingCards[index]);
+        const active = getState(draft, entry.id);
+        const info = report.get(entry.id);
+        const errors = info?.errorCount ?? 0;
+        const warnings = info?.warningCount ?? 0;
+        card.classList.toggle("is-selected", entry.id === selectedId);
+        card.classList.toggle("is-inactive", !active);
+        card.classList.toggle("has-error", errors > 0);
+        card.classList.toggle("has-warning", !errors && warnings > 0);
+        card.querySelector(".mm-starred-card__main")?.setAttribute("aria-current", String(entry.id === selectedId));
+        const switchLabel = /** @type {HTMLElement | null} */ (card.querySelector(".mm-row__switch"));
+        if (switchLabel) this.#syncModuleSwitch(switchLabel, entry, active);
+      }
+      return;
+    }
+
+    const focus = this.#captureZoneFocus(els.starred);
+    grid.replaceChildren();
     const fragment = document.createDocumentFragment();
     for (const entry of entries) {
       const active = getState(draft, entry.id);
@@ -1566,10 +1735,90 @@ export class ModManagerApp extends BaseApplicationV2 {
     return group.title ?? "";
   }
 
+  /**
+   * @param {boolean} isFiltered
+   * @returns {boolean}
+   */
+  #canSyncCatalogInPlace(isFiltered) {
+    const state = this.#requireState();
+    const els = this.#requireEls();
+    if (state.query !== this.#renderedCatalogQuery) return false;
+    if (!state.selection.matched.length || !els.listEmpty.hidden) return false;
+    if (state.viewMode === "grouped") {
+      if (els.groups.hidden || !els.flatList.hidden) return false;
+      const sections = els.groups.children;
+      if (sections.length !== state.grouped.length) return false;
+      for (const [index, group] of state.grouped.entries()) {
+        const section = /** @type {HTMLElement} */ (sections[index]);
+        const isCollapsed = !isFiltered && state.collapsedGroups.has(group.id);
+        if (section.dataset.groupId !== group.id) return false;
+        if (section.classList.contains("is-collapsed") !== isCollapsed) return false;
+        const list = section.querySelector(".mm-group__list");
+        if (!list) return false;
+        if (isCollapsed) continue;
+        const expectedItems = group.items.filter(item => Boolean(item.entry));
+        const rows = list.children;
+        if (rows.length !== expectedItems.length) return false;
+        for (const [rowIndex, item] of expectedItems.entries()) {
+          const row = /** @type {HTMLElement} */ (rows[rowIndex]);
+          if (row.dataset.nodeId !== item.id) return false;
+          if (row.dataset.depth !== String(item.effectiveDepth)) return false;
+          if (row.classList.contains("has-children") !== item.hasDisplayedChildren) return false;
+          if (Boolean(row.querySelector(".mm-row__breadcrumb")) !== item.parentHidden) return false;
+          const tree = row.querySelector(".mm-tree");
+          if (!tree || tree.children.length !== item.treeGuides.length) return false;
+          for (const [segIndex, guide] of item.treeGuides.entries()) {
+            if (!tree.children[segIndex].classList.contains(`mm-tree__seg--${guide}`)) return false;
+          }
+        }
+      }
+      return true;
+    }
+    if (els.flatList.hidden || !els.groups.hidden) return false;
+    const rows = els.flatList.children;
+    if (rows.length !== state.selection.matched.length) return false;
+    for (const [index, entry] of state.selection.matched.entries()) {
+      const row = /** @type {HTMLElement} */ (rows[index]);
+      if (row.dataset.nodeId !== entry.id) return false;
+    }
+    return true;
+  }
+
   #renderCatalog() {
     const state = this.#requireState();
     const els = this.#requireEls();
     const {viewMode, selection, grouped, pinned, filter} = state;
+    const isFiltered = this.#isFiltered();
+    const matched = selection.matched;
+    const relations = this.#selectionRelations();
+
+    if (this.#canSyncCatalogInPlace(isFiltered)) {
+      if (viewMode === "grouped") {
+        const sections = els.groups.children;
+        for (const [index, group] of grouped.entries()) {
+          const section = /** @type {HTMLElement} */ (sections[index]);
+          const isCollapsed = !isFiltered && state.collapsedGroups.has(group.id);
+          this.#syncGroupHeader(section, group, isCollapsed);
+          if (isCollapsed) continue;
+          const rows = section.querySelector(".mm-group__list")?.children;
+          if (!rows) continue;
+          let rowIndex = 0;
+          for (const item of group.items) {
+            if (!item.entry) continue;
+            const row = /** @type {HTMLElement | undefined} */ (rows[rowIndex++]);
+            if (row) this.#syncRow(row, item.entry, relations);
+          }
+        }
+      } else {
+        const rows = els.flatList.children;
+        for (const [index, entry] of matched.entries()) {
+          const row = /** @type {HTMLElement | undefined} */ (rows[index]);
+          if (row) this.#syncRow(row, entry, relations);
+        }
+      }
+      return;
+    }
+
     const focus = this.#captureZoneFocus(els.catalog);
     const groupsEl = els.groups;
     const flatEl = els.flatList;
@@ -1579,11 +1828,11 @@ export class ModManagerApp extends BaseApplicationV2 {
     flatEl.replaceChildren();
     emptyEl.replaceChildren();
 
-    const matched = selection.matched;
     if (!matched.length) {
       groupsEl.hidden = true;
       flatEl.hidden = true;
       emptyEl.hidden = false;
+      this.#renderedCatalogQuery = state.query;
       if (filter === "pinned" && !pinned.size) {
         emptyEl.append(
           icon("fa-regular fa-star"),
@@ -1601,7 +1850,6 @@ export class ModManagerApp extends BaseApplicationV2 {
     }
 
     emptyEl.hidden = true;
-    const relations = this.#selectionRelations();
     if (viewMode === "grouped") {
       groupsEl.hidden = false;
       flatEl.hidden = true;
@@ -1610,6 +1858,7 @@ export class ModManagerApp extends BaseApplicationV2 {
         fragment.append(this.#buildGroupCard(group, relations));
       }
       groupsEl.append(fragment);
+      this.#renderedCatalogQuery = state.query;
       this.#restoreZoneFocus(groupsEl, focus);
     } else {
       groupsEl.hidden = true;
@@ -1619,6 +1868,7 @@ export class ModManagerApp extends BaseApplicationV2 {
         fragment.append(this.#buildRow(entry, {relations}));
       }
       flatEl.append(fragment);
+      this.#renderedCatalogQuery = state.query;
       this.#restoreZoneFocus(flatEl, focus);
     }
   }
@@ -1630,14 +1880,10 @@ export class ModManagerApp extends BaseApplicationV2 {
    */
   #buildGroupCard(group, relations) {
     const state = this.#requireState();
-    const {catalog, collapsedGroups} = state;
-    const isFiltered = this.#isFiltered();
-    const isCollapsed = !isFiltered && collapsedGroups.has(group.id);
+    const isCollapsed = !this.#isFiltered() && state.collapsedGroups.has(group.id);
     const title = this.#groupDisplayTitle(group);
-    const {activeCount, totalCount, pinnedCount, errorCount, modifiedCount} = group.stats;
-    const ratioLabel = t("Groups.RatioTooltip", {active: activeCount, total: totalCount});
 
-    const section = element("section", `mm-group mm-group--${group.kind}${isCollapsed ? " is-collapsed" : ""}`);
+    const section = element("section", `mm-group mm-group--${group.kind}`);
     section.dataset.groupId = group.id;
 
     const head = element("header", "mm-group__head");
@@ -1646,18 +1892,7 @@ export class ModManagerApp extends BaseApplicationV2 {
     toggle.dataset.action = "toggle-group";
     toggle.dataset.groupId = group.id;
     toggle.dataset.control = "group-toggle";
-    toggle.setAttribute("aria-expanded", String(!isCollapsed));
-    toggle.setAttribute("aria-label", t("Groups.Toggle", {title}));
-    const summary = [ratioLabel];
-    if (group.externalDeps.length) {
-      const names = group.externalDeps.map(id => catalog.entries.get(id)?.title ?? id);
-      summary.push(t("Groups.ExternalDeps", {list: listFormat(names)}));
-    }
-    if (group.externalReferenceCount) {
-      summary.push(t("Groups.UsedAcrossGroups", {count: group.externalReferenceCount}));
-    }
-
-    toggle.append(icon(isCollapsed ? "fa-solid fa-chevron-right mm-group__chevron" : "fa-solid fa-chevron-down mm-group__chevron"));
+    toggle.append(icon("fa-solid fa-chevron-down mm-group__chevron"));
 
     const kindIconClass = group.kind === "ecosystem"
       ? "fa-solid fa-cubes"
@@ -1670,35 +1905,11 @@ export class ModManagerApp extends BaseApplicationV2 {
 
     const titleWrap = element("span", "mm-group__heading");
     titleWrap.append(element("span", "mm-group__title", title));
-
-    if (isCollapsed && pinnedCount > 0) {
-      const pinPill = element("span", "mm-group__pill mm-group__pill--pinned");
-      pinPill.append(icon("fa-solid fa-star"), element("span", "", pinnedCount));
-      titleWrap.append(pinPill);
-      summary.push(t("Groups.Starred", {count: pinnedCount}));
-    }
-    if (errorCount > 0) {
-      const errPill = element("span", "mm-group__pill mm-group__pill--error");
-      errPill.append(icon("fa-solid fa-triangle-exclamation"), element("span", "", errorCount));
-      titleWrap.append(errPill);
-      summary.push(t("Groups.Errors", {count: errorCount}));
-    }
-    if (modifiedCount > 0) {
-      const changed = element("span", "mm-group__pill mm-group__pill--modified");
-      changed.append(icon("fa-solid fa-pen"), element("span", "", modifiedCount));
-      titleWrap.append(changed);
-      summary.push(t("Groups.Modified", {count: modifiedCount}));
-    }
-
-    setTextTooltip(toggle, [title, ...summary].join(" · "));
-    toggle.setAttribute("aria-description", summary.join(" · "));
     toggle.append(titleWrap);
     head.append(toggle);
 
     const headRight = element("div", "mm-group__right");
-    const ratio = element("span", "mm-group__ratio", `${activeCount}/${totalCount}`);
-    ratio.dataset.tooltip = ratioLabel;
-    headRight.append(ratio);
+    headRight.append(element("span", "mm-group__ratio"));
 
     if (group.kind !== "standalone") {
       const graphBtn = button({
@@ -1715,7 +1926,6 @@ export class ModManagerApp extends BaseApplicationV2 {
     section.append(head);
 
     const list = element("ul", "mm-list mm-group__list");
-    list.hidden = isCollapsed;
     if (!isCollapsed) {
       const fragment = document.createDocumentFragment();
       for (const item of group.items) {
@@ -1725,7 +1935,75 @@ export class ModManagerApp extends BaseApplicationV2 {
       list.append(fragment);
     }
     section.append(list);
+    this.#syncGroupHeader(section, group, isCollapsed);
     return section;
+  }
+
+  /**
+   * @param {HTMLElement} section
+   * @param {ProjectedModuleGroup} group
+   * @param {boolean} isCollapsed
+   */
+  #syncGroupHeader(section, group, isCollapsed) {
+    const {catalog} = this.#requireState();
+    const title = this.#groupDisplayTitle(group);
+    const {activeCount, totalCount, pinnedCount, errorCount, modifiedCount} = group.stats;
+    const ratioLabel = t("Groups.RatioTooltip", {active: activeCount, total: totalCount});
+
+    section.classList.toggle("is-collapsed", isCollapsed);
+    const list = /** @type {HTMLElement | null} */ (section.querySelector(".mm-group__list"));
+    if (list) list.hidden = isCollapsed;
+
+    const toggle = /** @type {HTMLButtonElement | null} */ (section.querySelector(".mm-group__toggle"));
+    if (toggle) {
+      toggle.setAttribute("aria-expanded", String(!isCollapsed));
+      toggle.setAttribute("aria-label", t("Groups.Toggle", {title}));
+      const chevron = toggle.querySelector(".mm-group__chevron");
+      if (chevron) {
+        chevron.className = isCollapsed ? "fa-solid fa-chevron-right mm-group__chevron" : "fa-solid fa-chevron-down mm-group__chevron";
+      }
+
+      const summary = [ratioLabel];
+      if (group.externalDeps.length) {
+        const names = group.externalDeps.map(id => catalog.entries.get(id)?.title ?? id);
+        summary.push(t("Groups.ExternalDeps", {list: listFormat(names)}));
+      }
+      if (group.externalReferenceCount) {
+        summary.push(t("Groups.UsedAcrossGroups", {count: group.externalReferenceCount}));
+      }
+
+      const titleWrap = toggle.querySelector(".mm-group__heading");
+      if (titleWrap) {
+        for (const pill of titleWrap.querySelectorAll(".mm-group__pill")) pill.remove();
+        if (isCollapsed && pinnedCount > 0) {
+          const pinPill = element("span", "mm-group__pill mm-group__pill--pinned");
+          pinPill.append(icon("fa-solid fa-star"), element("span", "", pinnedCount));
+          titleWrap.append(pinPill);
+          summary.push(t("Groups.Starred", {count: pinnedCount}));
+        }
+        if (errorCount > 0) {
+          const errPill = element("span", "mm-group__pill mm-group__pill--error");
+          errPill.append(icon("fa-solid fa-triangle-exclamation"), element("span", "", errorCount));
+          titleWrap.append(errPill);
+          summary.push(t("Groups.Errors", {count: errorCount}));
+        }
+        if (modifiedCount > 0) {
+          const changed = element("span", "mm-group__pill mm-group__pill--modified");
+          changed.append(icon("fa-solid fa-pen"), element("span", "", modifiedCount));
+          titleWrap.append(changed);
+          summary.push(t("Groups.Modified", {count: modifiedCount}));
+        }
+      }
+
+      setTextTooltip(toggle, [title, ...summary].join(" · "));
+      toggle.setAttribute("aria-description", summary.join(" · "));
+    }
+
+    const ratio = /** @type {HTMLElement | null} */ (section.querySelector(".mm-group__ratio"));
+    if (ratio) {
+      ratio.textContent = `${activeCount}/${totalCount}`;
+      ratio.dataset.tooltip = ratioLabel;
+    }
   }
 
   /**
@@ -1737,19 +2015,13 @@ export class ModManagerApp extends BaseApplicationV2 {
    * @returns {HTMLLIElement}
    */
   #buildRow(entry, {item = null, relations = null} = {}) {
-    const {catalog, draft, selectedId} = this.#requireState();
+    const {catalog, draft} = this.#requireState();
     const active = getState(draft, entry.id);
 
     const row = element("li", "mm-row");
     row.dataset.nodeId = entry.id;
     row.dataset.depth = String(item?.effectiveDepth ?? 0);
     if (item?.hasDisplayedChildren) row.classList.add("has-children");
-    if (!active) row.classList.add("is-inactive");
-    if (entry.id === selectedId) row.classList.add("is-selected");
-    else if (relations && relations.groupId === catalog.moduleGroupId.get(entry.id)) {
-      if (relations.upstream.has(entry.id)) row.classList.add("is-upstream");
-      if (relations.downstream?.has(entry.id)) row.classList.add("is-downstream");
-    }
 
     const name = element("div", "mm-row__name");
     if (item) {
@@ -1778,10 +2050,38 @@ export class ModManagerApp extends BaseApplicationV2 {
     row.append(
       this.#buildModuleSwitch(entry, active, "switch"),
       name,
-      this.#buildRowStatus(entry, active),
+      element("span", "mm-row__statuses"),
       this.#buildModuleActions(entry.id, "row")
     );
+    this.#syncRow(row, entry, relations);
     return row;
+  }
+
+  /**
+   * @param {HTMLElement} row
+   * @param {ModuleEntry} entry
+   * @param {{ groupId: string | undefined, upstream: Set<string>, downstream: Set<string> | undefined } | null} relations
+   */
+  #syncRow(row, entry, relations) {
+    const {catalog, draft, selectedId} = this.#requireState();
+    const active = getState(draft, entry.id);
+    const isSelected = entry.id === selectedId;
+    const sameGroup = Boolean(!isSelected && relations && relations.groupId === catalog.moduleGroupId.get(entry.id));
+
+    row.classList.toggle("is-inactive", !active);
+    row.classList.toggle("is-selected", isSelected);
+    row.classList.toggle("is-upstream", Boolean(sameGroup && relations?.upstream.has(entry.id)));
+    row.classList.toggle("is-downstream", Boolean(sameGroup && relations?.downstream?.has(entry.id)));
+    row.querySelector(".mm-row__main")?.setAttribute("aria-current", String(isSelected));
+
+    const switchLabel = /** @type {HTMLElement | null} */ (row.querySelector(".mm-row__switch"));
+    if (switchLabel) this.#syncModuleSwitch(switchLabel, entry, active);
+
+    const statuses = row.querySelector(".mm-row__statuses");
+    if (statuses) statuses.replaceChildren(...this.#buildRowStatus(entry, active).childNodes);
+
+    const pin = /** @type {HTMLButtonElement | null} */ (row.querySelector(".mm-row__pin"));
+    if (pin) this.#syncPinButton(pin, entry.id);
   }
 
   /**
@@ -1791,22 +2091,49 @@ export class ModManagerApp extends BaseApplicationV2 {
    * @returns {HTMLLabelElement}
    */
   #buildModuleSwitch(entry, active, control) {
-    const {editable, busy} = this.#requireState();
     const switchLabel = element("label", "mm-row__switch");
     const input = element("input");
     input.type = "checkbox";
-    input.checked = active;
     input.dataset.action = "toggle-module";
     input.dataset.nodeId = entry.id;
     input.dataset.control = control;
+    switchLabel.append(input, element("span", "mm-row__switch-track"));
+    this.#syncModuleSwitch(switchLabel, entry, active);
+    return switchLabel;
+  }
+
+  /**
+   * @param {HTMLElement} switchLabel
+   * @param {ModuleEntry} entry
+   * @param {boolean} active
+   */
+  #syncModuleSwitch(switchLabel, entry, active) {
+    const {editable, busy} = this.#requireState();
+    const input = /** @type {HTMLInputElement | null} */ (switchLabel.querySelector('input[data-action="toggle-module"]'));
+    if (!input) return;
+    input.checked = active;
     input.disabled = !editable || busy || entry.mandatory || (!active && (!entry.systemSupported || entry.coreIncompatible));
     input.setAttribute("aria-label", active ? t("Row.DisableTitle", {title: entry.title}) : t("Row.EnableTitle", {title: entry.title}));
-    switchLabel.title = active ? l("Row.Disable") : l("Row.Enable");
-    if (entry.mandatory) switchLabel.title = l("Row.Required");
-    else if (!editable) switchLabel.title = l("Row.ReadOnly");
-    else if (input.disabled && !busy) switchLabel.title = this.#firstBlockingIssue(entry);
-    switchLabel.append(input, element("span", "mm-row__switch-track"));
-    return switchLabel;
+    let title = active ? l("Row.Disable") : l("Row.Enable");
+    if (entry.mandatory) title = l("Row.Required");
+    else if (!editable) title = l("Row.ReadOnly");
+    else if (input.disabled && !busy) title = this.#firstBlockingIssue(entry);
+    switchLabel.title = title;
+  }
+
+  /** @param {string} id */
+  #syncSwitchState(id) {
+    const state = this.#requireState();
+    const els = this.#requireEls();
+    const entry = state.catalog.entries.get(id);
+    if (!entry) return;
+    const active = getState(state.draft, id);
+    const selector = `input[data-action="toggle-module"][data-node-id="${CSS.escape(id)}"]`;
+    for (const node of els.shell.querySelectorAll(selector)) {
+      const switchLabel = /** @type {HTMLElement | null} */ (node.closest(".mm-row__switch, .mm-details-switch"));
+      if (switchLabel) this.#syncModuleSwitch(switchLabel, entry, active);
+      else /** @type {HTMLInputElement} */ (node).checked = active;
+    }
   }
 
   /**
@@ -1873,23 +2200,35 @@ export class ModManagerApp extends BaseApplicationV2 {
   }
 
   /**
+   * @param {HTMLButtonElement} pin
+   * @param {string} id
+   */
+  #syncPinButton(pin, id) {
+    const pinned = this.#requireState().pinned.has(id);
+    const tooltip = pinned ? l("Pins.Unpin") : l("Pins.Pin");
+    pin.classList.toggle("is-pinned", pinned);
+    pin.setAttribute("aria-pressed", String(pinned));
+    pin.dataset.tooltip = tooltip;
+    pin.setAttribute("aria-label", tooltip);
+    const glyph = pin.querySelector("i");
+    if (glyph) glyph.className = pinned ? "fa-solid fa-star" : "fa-regular fa-star";
+  }
+
+  /**
    * @param {string} id
    * @param {string} context
    * @returns {HTMLSpanElement}
    */
   #buildModuleActions(id, context) {
-    const state = this.#requireState();
     const starred = context === "starred";
-    const pinned = state.pinned.has(id);
     const pin = button({
       action: "toggle-pin",
-      iconClass: pinned ? "fa-solid fa-star" : "fa-regular fa-star",
-      className: pinned ? "mm-row__pin is-pinned" : "mm-row__pin",
-      tooltip: pinned ? l("Pins.Unpin") : l("Pins.Pin"),
-      pressed: pinned
+      iconClass: "fa-regular fa-star",
+      className: "mm-row__pin"
     });
     pin.dataset.nodeId = id;
     pin.dataset.control = starred ? "starred-pin" : "pin";
+    this.#syncPinButton(pin, id);
     const graph = button({
       action: "open-graph-module",
       iconClass: "fa-solid fa-diagram-project",
@@ -2794,11 +3133,13 @@ export class ModManagerApp extends BaseApplicationV2 {
       els.details = details;
     }
     const details = els.details;
+    const prevScrollTop = details.scrollTop;
     const focus = this.#captureZoneFocus(details);
     details.replaceChildren();
     const entry = state.catalog.entries.get(id);
     if (!entry) this.#renderMissingDetails(details, id);
     else this.#renderModuleDetails(details, entry);
+    details.scrollTop = prevScrollTop;
     this.#restoreZoneFocus(details, focus);
   }
 
@@ -2848,7 +3189,7 @@ export class ModManagerApp extends BaseApplicationV2 {
    */
   #renderModuleDetails(details, entry) {
     const state = this.#requireState();
-    const {draft, report, pinned, editable, busy} = state;
+    const {draft, report, pinned} = state;
     const active = getState(draft, entry.id);
     const info = report.get(entry.id);
     const pending = active !== entry.active;
@@ -2882,13 +3223,11 @@ export class ModManagerApp extends BaseApplicationV2 {
     const switchLabel = element("label", "mm-details-switch");
     const input = element("input");
     input.type = "checkbox";
-    input.checked = active;
     input.dataset.action = "toggle-module";
     input.dataset.nodeId = entry.id;
     input.dataset.control = "details-switch";
-    input.disabled = !editable || busy || entry.mandatory || (!active && (!entry.systemSupported || entry.coreIncompatible));
-    input.setAttribute("aria-label", active ? t("Row.DisableTitle", {title: entry.title}) : t("Row.EnableTitle", {title: entry.title}));
     switchLabel.append(input, element("span", "mm-row__switch-track"));
+    this.#syncModuleSwitch(switchLabel, entry, active);
     stateRow.append(switchLabel, element("strong", "", active ? l("State.Active") : l("State.Inactive")));
     if (pending) {
       stateRow.append(this.#badge("pending", "fa-solid fa-clock", l("State.Pending")));
@@ -3072,20 +3411,21 @@ export class ModManagerApp extends BaseApplicationV2 {
     const state = this.#requireState();
     const entry = state.catalog.entries.get(id);
     if (!entry) return;
+    const anchorZone = control.startsWith("starred-") ? "starred" : control === "pin" ? "catalog" : null;
     const next = new Set(state.pinned);
     if (next.has(id)) next.delete(id);
     else next.add(id);
     const previous = state.pinned;
     state.pinned = next;
     if (state.scope === "pinned" && next.size === 0) state.scope = "all";
-    this.#refreshAll();
+    this.#refreshAll({preserveScroll: true, anchorId: id, anchorZone});
     this.#restoreActionFocus(id, control);
     try {
       await (typeof game !== "undefined" ? game.settings?.set(MODULE_ID, SETTINGS.PINNED, [...next]) : undefined);
     } catch (error) {
       console.error("mod-manager | Failed to save pinned modules", error);
       state.pinned = previous;
-      this.#refreshAll();
+      this.#refreshAll({preserveScroll: true, anchorId: id, anchorZone});
       if (typeof ui !== "undefined") ui.notifications?.error(l("Notify.PinFailed"));
     }
   }
@@ -3097,53 +3437,48 @@ export class ModManagerApp extends BaseApplicationV2 {
    */
   async #requestToggle(id, next, control = "switch") {
     const state = this.#requireState();
+    const els = this.#requireEls();
+    const anchorZone = control.startsWith("starred-") ? "starred" : control === "switch" ? "catalog" : null;
     if (!state.editable || state.busy) {
-      this.#refreshAll();
+      this.#syncSwitchState(id);
       return;
     }
     const plan = planToggle(state.catalog, state.draft, id, next, {coldVault: state.coldVault});
     if (!plan.ok) {
-      this.#renderStarred();
-      this.#renderCatalog();
-      this.#renderDetails();
-      if (state.graphOpen) this.#renderGraphSelection();
-      this.#select(id, {scroll: false});
+      this.#syncSwitchState(id);
+      const anchor = anchorZone === "catalog"
+        ? /** @type {InteractiveElement | null} */ (els.catalog.querySelector(`.mm-row[data-node-id="${CSS.escape(id)}"]`))
+        : this.#findCatalogViewportAnchor();
+      this.#select(id, {scroll: false, anchor});
       this.#showMessages(l("Dialog.BlockedTitle"), plan.errors.map(issueWithModule));
       return;
     }
     if (!next && plan.changes.length > 1) {
       const proceed = await this.#confirmCascade(id, plan);
       if (!proceed) {
-        this.#renderStarred();
-        this.#renderCatalog();
-        this.#renderDetails();
-        if (state.graphOpen) this.#renderGraphSelection();
+        this.#syncSwitchState(id);
+        this.#restoreActionFocus(id, control);
         return;
       }
     }
     if (next && plan.conflicts.length) {
       const proceed = await this.#confirmConflicts(plan.conflicts);
       if (!proceed) {
-        this.#renderStarred();
-        this.#renderCatalog();
-        this.#renderDetails();
-        if (state.graphOpen) this.#renderGraphSelection();
+        this.#syncSwitchState(id);
+        this.#restoreActionFocus(id, control);
         return;
       }
     }
     if (next && plan.sealed?.length) {
       const proceed = await this.#confirmColdVault(plan.sealed);
       if (!proceed) {
-        this.#renderStarred();
-        this.#renderCatalog();
-        this.#renderDetails();
-        if (state.graphOpen) this.#renderGraphSelection();
+        this.#syncSwitchState(id);
         this.#restoreActionFocus(id, control);
         return;
       }
     }
     state.draft = applyPlan(state.draft, plan);
-    this.#refreshAll();
+    this.#refreshAll({preserveScroll: true, anchorId: id, anchorZone});
     this.#restoreActionFocus(id, control);
   }
 
@@ -3162,9 +3497,19 @@ export class ModManagerApp extends BaseApplicationV2 {
           : els.catalog;
     const selector = `[data-node-id="${CSS.escape(id)}"][data-control="${CSS.escape(control)}"]`;
     const target = /** @type {HTMLElement | null | undefined} */ (container?.querySelector(selector));
-    if (target) target.focus({preventScroll: true});
-    else if (control === "starred-pin") {
-      /** @type {HTMLElement | null} */ (els.catalog.querySelector(`[data-node-id="${CSS.escape(id)}"] [data-control="pin"]`))?.focus({preventScroll: true});
+    if (target) {
+      if (document.activeElement !== target) target.focus({preventScroll: true});
+    } else if (control === "starred-pin") {
+      const fallback = /** @type {HTMLElement | null} */ (els.catalog.querySelector(`[data-node-id="${CSS.escape(id)}"] [data-control="pin"]`));
+      if (fallback && document.activeElement !== fallback) fallback.focus({preventScroll: true});
+    }
+  }
+
+  #blurMainFocusBeforeDialog() {
+    const els = this.#requireEls();
+    const active = document.activeElement;
+    if (active instanceof HTMLElement && (els.main.contains(active) || els.details?.contains(active))) {
+      active.blur();
     }
   }
 
@@ -3174,6 +3519,7 @@ export class ModManagerApp extends BaseApplicationV2 {
    * @returns {Promise<boolean>}
    */
   async #confirmCascade(id, plan) {
+    this.#blurMainFocusBeforeDialog();
     const state = this.#requireState();
     const entry = state.catalog.entries.get(id);
     const dependents = plan.changes.filter(change => change.reason === "dependent").map(change => state.catalog.entries.get(change.id)?.title ?? change.id);
@@ -3197,6 +3543,7 @@ export class ModManagerApp extends BaseApplicationV2 {
    * @returns {Promise<boolean>}
    */
   async #confirmConflicts(conflicts) {
+    this.#blurMainFocusBeforeDialog();
     const content = element("div");
     content.append(element("p", "", l("Confirm.Conflicts.Body")));
     const list = element("ul");
@@ -3216,6 +3563,7 @@ export class ModManagerApp extends BaseApplicationV2 {
    * @returns {Promise<boolean>}
    */
   async #confirmColdVault(sealed) {
+    this.#blurMainFocusBeforeDialog();
     const content = element("div");
     content.append(element("p", "", l("Confirm.ColdVault.Body")));
     const list = element("ul");
@@ -3242,6 +3590,7 @@ export class ModManagerApp extends BaseApplicationV2 {
    * @returns {Promise<boolean>}
    */
   async #confirmDisableColdVault(plan) {
+    this.#blurMainFocusBeforeDialog();
     const content = element("div");
     content.append(element("p", "", plural(plan.targets.length, "Confirm.ColdVaultDisable.BodyOne", "Confirm.ColdVaultDisable.Body", {
       packCount: plan.totalPacks,
@@ -3291,7 +3640,7 @@ export class ModManagerApp extends BaseApplicationV2 {
     const proceed = await this.#confirmDisableColdVault(plan);
     if (!proceed) return;
     state.draft = applyPlan(state.draft, plan);
-    this.#refreshAll();
+    this.#refreshAll({preserveScroll: true});
     els.save?.focus?.({preventScroll: true});
   }
 
@@ -3328,6 +3677,7 @@ export class ModManagerApp extends BaseApplicationV2 {
    * @param {string[]} messages
    */
   #showMessages(title, messages) {
+    this.#blurMainFocusBeforeDialog();
     const content = element("div");
     const list = element("ul");
     for (const message of messages) list.append(element("li", "", message));
@@ -3352,7 +3702,7 @@ export class ModManagerApp extends BaseApplicationV2 {
     });
     if (!proceed) return;
     state.draft = createDraft(state.catalog);
-    this.#refreshAll();
+    this.#refreshAll({preserveScroll: true});
   }
 
   async #save() {
@@ -3372,7 +3722,7 @@ export class ModManagerApp extends BaseApplicationV2 {
       for (const entry of state.catalog.entries.values()) entry.configured = getState(state.draft, entry.id);
       state.originalConfig = configuration;
       state.draft = createDraft(state.catalog);
-      this.#refreshAll();
+      this.#refreshAll({preserveScroll: true});
       await this.#promptReload();
     } catch (error) {
       console.error("mod-manager | Failed to save module configuration", error);

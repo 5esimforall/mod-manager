@@ -1047,3 +1047,287 @@ test("cold vault batch strip plans safe disables cleanly and supports openModMan
 
   await app.close({allowUnsaved: true});
 });
+
+test("clicking switches prevents focus scroll, updates DOM in place, and preserves scrollTop", async () => {
+  reset([
+    mod("lib"),
+    mod("feature", {relationships: {requires: [{id: "lib"}]}}),
+    mod("idle", {active: true})
+  ], {idle: true}, ["idle", "feature"]);
+
+  const app = await render();
+  const main = app.element.querySelector(".mm-main");
+  Object.defineProperty(main, "clientHeight", {value: 400, configurable: true});
+  Object.defineProperty(main, "scrollHeight", {value: 1600, configurable: true});
+  main.scrollTop = 240;
+
+  const group = app.element.querySelector('[data-group-id="eco:lib"]');
+  const libRow = row(app, "lib");
+  const featureRow = row(app, "feature");
+  const idleRow = row(app, "idle");
+  const idleCard = app.element.querySelector('.mm-starred-card[data-node-id="idle"]');
+  const featureCard = app.element.querySelector('.mm-starred-card[data-node-id="feature"]');
+  const featureInput = featureRow.querySelector("input");
+  const focusCalls = [];
+  const originalFocus = featureInput.focus.bind(featureInput);
+  featureInput.focus = options => {
+    focusCalls.push(options);
+    originalFocus(options);
+  };
+
+  const track = featureRow.querySelector(".mm-row__switch-track");
+  const mousedown = new dom.window.MouseEvent("mousedown", {button: 0, bubbles: true, cancelable: true});
+  track.dispatchEvent(mousedown);
+  assert.equal(mousedown.defaultPrevented, true);
+
+  const click = new dom.window.MouseEvent("click", {bubbles: true, cancelable: true});
+  track.dispatchEvent(click);
+  assert.equal(click.defaultPrevented, true);
+  await nextTurn();
+
+  assert.deepEqual(focusCalls, [{preventScroll: true}]);
+  assert.equal(document.activeElement, featureInput);
+  assert.equal(app.element.querySelector('[data-group-id="eco:lib"]'), group);
+  assert.equal(row(app, "lib"), libRow);
+  assert.equal(row(app, "feature"), featureRow);
+  assert.equal(row(app, "idle"), idleRow);
+  assert.equal(app.element.querySelector('.mm-starred-card[data-node-id="idle"]'), idleCard);
+  assert.equal(app.element.querySelector('.mm-starred-card[data-node-id="feature"]'), featureCard);
+  assert.equal(featureInput.checked, true);
+  assert.equal(libRow.querySelector("input").checked, true);
+  assert.ok(featureRow.querySelector(".mm-row__status--unsaved"));
+  assert.ok(libRow.querySelector(".mm-row__status--unsaved"));
+  assert.equal(group.querySelector(".mm-group__ratio").textContent, "2/2");
+  assert.equal(group.querySelector(".mm-group__pill--modified").textContent, "2");
+  assert.equal(main.scrollTop, 240);
+
+  // Toggling via details switch preserves both .mm-main.scrollTop and .mm-details.scrollTop.
+  idleRow.querySelector(".mm-row__main").click();
+  const details = app.element.querySelector(".mm-details");
+  details.scrollTop = 150;
+  const detailsTrack = details.querySelector(".mm-details-switch .mm-row__switch-track");
+  const detailsMousedown = new dom.window.MouseEvent("mousedown", {button: 0, bubbles: true, cancelable: true});
+  detailsTrack.dispatchEvent(detailsMousedown);
+  assert.equal(detailsMousedown.defaultPrevented, true);
+  const detailsClick = new dom.window.MouseEvent("click", {bubbles: true, cancelable: true});
+  detailsTrack.dispatchEvent(detailsClick);
+  assert.equal(detailsClick.defaultPrevented, true);
+  await nextTurn();
+
+  assert.equal(app.element.querySelector(".mm-details").scrollTop, 150);
+  assert.equal(main.scrollTop, 240);
+  assert.equal(row(app, "idle"), idleRow);
+  assert.equal(app.element.querySelector('.mm-starred-card[data-node-id="idle"]'), idleCard);
+  assert.equal(idleRow.querySelector("input").checked, false);
+
+  // Flat view also updates rows in place and preserves scrollTop.
+  app.element.querySelector('[data-action="view-flat"]').click();
+  main.scrollTop = 180;
+  const flatIdleRow = row(app, "idle");
+  flatIdleRow.querySelector(".mm-row__switch-track").dispatchEvent(new dom.window.MouseEvent("click", {bubbles: true, cancelable: true}));
+  await nextTurn();
+  assert.equal(row(app, "idle"), flatIdleRow);
+  assert.equal(flatIdleRow.classList.contains("is-inactive"), false);
+  assert.equal(main.scrollTop, 180);
+
+  await app.close({allowUnsaved: true});
+});
+
+test("cold vault toggle compensates scrollTop when the cold-vault strip appears or hides", async () => {
+  const sealedState = {
+    active: true,
+    snapshotId: "snap-scroll",
+    contentHash: "hash-scroll",
+    modules: [
+      {moduleId: "sealed", title: "Sealed", packCount: 2, entryCount: 10, collections: ["sealed.items"]}
+    ]
+  };
+  reset([
+    mod("cold-fish", {
+      active: true,
+      api: {
+        getSealedModules: () => sealedState,
+        loadSealedModules: async () => sealedState
+      }
+    }),
+    mod("sealed", {title: "Sealed", active: false}),
+    mod("other")
+  ], {"cold-fish": true});
+
+  const app = await render();
+  await nextTurn();
+  const main = app.element.querySelector(".mm-main");
+  Object.defineProperty(main, "clientHeight", {value: 400, configurable: true});
+  Object.defineProperty(main, "scrollHeight", {value: 1600, configurable: true});
+  main.getBoundingClientRect = () => ({top: 100, bottom: 500, height: 400});
+  main.scrollTop = 500;
+
+  const strip = app.element.querySelector(".mm-cold-strip");
+  const sealedRow = row(app, "sealed");
+  const stripShift = () => (strip.hidden ? 0 : 56);
+  sealedRow.getBoundingClientRect = () => {
+    const top = 300 + stripShift() - (main.scrollTop - 500);
+    return {top, bottom: top + 30, height: 30};
+  };
+
+  dialogConfirm = true;
+  sealedRow.querySelector(".mm-row__switch-track").dispatchEvent(new dom.window.MouseEvent("click", {bubbles: true, cancelable: true}));
+  await nextTurn();
+  assert.equal(strip.hidden, false);
+  assert.equal(main.scrollTop, 556);
+  assert.equal(sealedRow.getBoundingClientRect().top, 300);
+
+  sealedRow.querySelector(".mm-row__switch-track").dispatchEvent(new dom.window.MouseEvent("click", {bubbles: true, cancelable: true}));
+  await nextTurn();
+  assert.equal(strip.hidden, true);
+  assert.equal(main.scrollTop, 500);
+  assert.equal(sealedRow.getBoundingClientRect().top, 300);
+
+  await app.close({allowUnsaved: true});
+});
+
+test("filtered toggle compensates scrollTop when offscreen upstream and toggled row are removed", async () => {
+  reset([
+    mod("alpha", {title: "Alpha"}),
+    mod("dep", {title: "Beta Dep"}),
+    mod("leaf", {title: "Gamma Leaf", relationships: {requires: [{id: "dep"}]}}),
+    mod("survivor", {title: "Zulu Survivor"})
+  ]);
+
+  const originalGetRect = dom.window.HTMLElement.prototype.getBoundingClientRect;
+  try {
+    const app = await render();
+    app.element.querySelector('[data-filter="inactive"]').click();
+    const main = app.element.querySelector(".mm-main");
+    Object.defineProperty(main, "clientHeight", {value: 400, configurable: true});
+    Object.defineProperty(main, "scrollHeight", {value: 1600, configurable: true});
+    main.getBoundingClientRect = () => ({top: 100, bottom: 500, height: 400});
+    main.scrollTop = 300;
+
+    dom.window.HTMLElement.prototype.getBoundingClientRect = function() {
+      if (this.classList?.contains("mm-row")) {
+        const id = this.dataset.nodeId;
+        const removed = !row(app, "dep") && !row(app, "leaf") ? 60 : 0;
+        const delta = main.scrollTop - 300;
+        if (id === "dep") return {top: 40 - delta, bottom: 70 - delta, height: 30};
+        if (id === "leaf") return {top: 140 - delta, bottom: 170 - delta, height: 30};
+        if (id === "survivor") {
+          const top = 210 - removed - delta;
+          return {top, bottom: top + 30, height: 30};
+        }
+      }
+      return originalGetRect.call(this);
+    };
+
+    row(app, "leaf").querySelector(".mm-row__switch-track").dispatchEvent(new dom.window.MouseEvent("click", {bubbles: true, cancelable: true}));
+    await nextTurn();
+    assert.equal(row(app, "dep"), null);
+    assert.equal(row(app, "leaf"), null);
+    assert.equal(main.scrollTop, 240);
+    assert.equal(row(app, "survivor").getBoundingClientRect().top, 210);
+
+    await app.close({allowUnsaved: true});
+  } finally {
+    dom.window.HTMLElement.prototype.getBoundingClientRect = originalGetRect;
+  }
+});
+
+test("blocked toggle keeps catalog DOM intact, compensates starred reflow, and blurs main focus before dialog", async () => {
+  reset([
+    mod("blocked", {relationships: {requires: [{id: "missing-pkg"}]}}),
+    mod("star-a"),
+    mod("star-b"),
+    mod("star-c")
+  ], {}, ["star-a", "star-b", "star-c"]);
+
+  const originalDialogRender = DialogV2.prototype.render;
+  let activeInsideMainAtDialog = null;
+  const app = await render();
+  const workspace = app.element.querySelector(".mm-workspace");
+  const main = app.element.querySelector(".mm-main");
+  Object.defineProperty(main, "clientHeight", {value: 400, configurable: true});
+  Object.defineProperty(main, "scrollHeight", {value: 1600, configurable: true});
+  main.getBoundingClientRect = () => ({top: 100, bottom: 500, height: 400});
+  main.scrollTop = 200;
+
+  const blockedRow = row(app, "blocked");
+  const shift = () => (workspace.classList.contains("has-selection") ? 72 : 0);
+  blockedRow.getBoundingClientRect = () => ({top: 260 + shift() - (main.scrollTop - 200), bottom: 290 + shift() - (main.scrollTop - 200), height: 30});
+
+  DialogV2.prototype.render = function(...args) {
+    activeInsideMainAtDialog = main.contains(document.activeElement);
+    return originalDialogRender.apply(this, args);
+  };
+  try {
+    blockedRow.querySelector(".mm-row__switch-track").dispatchEvent(new dom.window.MouseEvent("click", {bubbles: true, cancelable: true}));
+    await nextTurn();
+    assert.equal(row(app, "blocked"), blockedRow);
+    assert.equal(blockedRow.querySelector("input").checked, false);
+    assert.ok(app.element.querySelector(".mm-details"));
+    assert.equal(main.scrollTop, 272);
+    assert.equal(activeInsideMainAtDialog, false);
+  } finally {
+    DialogV2.prototype.render = originalDialogRender;
+    await app.close({allowUnsaved: true});
+  }
+});
+
+test("cancelling cascade, conflict, and cold-vault dialogs reverts in place and restores focus without scrolling", async () => {
+  const sealedState = {
+    active: true,
+    snapshotId: "snap-cancel",
+    contentHash: "hash-cancel",
+    modules: [{moduleId: "sealed-mod", title: "Sealed Mod", packCount: 1, entryCount: 4, collections: ["sealed-mod.items"]}]
+  };
+  reset([
+    mod("lib", {active: true}),
+    mod("child", {active: true, relationships: {requires: [{id: "lib"}]}}),
+    mod("normal", {active: true}),
+    mod("conflict", {relationships: {conflicts: [{id: "normal"}]}}),
+    mod("cold-fish", {
+      active: true,
+      api: {
+        getSealedModules: () => sealedState,
+        loadSealedModules: async () => sealedState
+      }
+    }),
+    mod("sealed-mod", {active: false})
+  ], {lib: true, child: true, normal: true, "cold-fish": true});
+
+  const originalConfirm = DialogV2.confirm;
+  const confirmFocusStates = [];
+  const app = await render();
+  await nextTurn();
+  const main = app.element.querySelector(".mm-main");
+
+  DialogV2.confirm = async function(options) {
+    confirmFocusStates.push(main.contains(document.activeElement));
+    return originalConfirm.call(this, options);
+  };
+
+  try {
+    dialogConfirm = false;
+    for (const [id, expectedChecked] of [["lib", true], ["conflict", false], ["sealed-mod", false]]) {
+      const targetRow = row(app, id);
+      const input = targetRow.querySelector("input");
+      const focusCalls = [];
+      const originalFocus = input.focus.bind(input);
+      input.focus = options => {
+        focusCalls.push(options);
+        originalFocus(options);
+      };
+
+      targetRow.querySelector(".mm-row__switch-track").dispatchEvent(new dom.window.MouseEvent("click", {bubbles: true, cancelable: true}));
+      await nextTurn();
+      assert.equal(row(app, id), targetRow);
+      assert.equal(input.checked, expectedChecked);
+      assert.equal(document.activeElement, input);
+      assert.ok(focusCalls.length > 0);
+      assert.ok(focusCalls.every(call => call?.preventScroll === true));
+    }
+    assert.deepEqual(confirmFocusStates, [false, false, false]);
+  } finally {
+    DialogV2.confirm = originalConfirm;
+    await app.close({allowUnsaved: true});
+  }
+});
