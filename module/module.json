@@ -2,7 +2,7 @@
   "id": "mod-manager",
   "title": "Mod Manager · 模组管理器",
   "description": "A dependency-aware module manager with a visual relationship map, search, per-user pins and safe enable/disable planning.",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "compatibility": {
     "minimum": "13",
     "verified": "13.351",
@@ -10,9 +10,17 @@
   },
   "authors": [
     {
-      "name": "Mod Manager Contributors"
+      "name": "5esimforall",
+      "url": "https://github.com/5esimforall"
     }
   ],
+  "url": "https://github.com/5esimforall/mod-manager",
+  "license": "https://github.com/5esimforall/mod-manager/blob/main/LICENSE",
+  "readme": "https://github.com/5esimforall/mod-manager/blob/main/README.md",
+  "bugs": "https://github.com/5esimforall/mod-manager/issues",
+  "changelog": "https://github.com/5esimforall/mod-manager/releases",
+  "manifest": "https://github.com/5esimforall/mod-manager/releases/latest/download/module.json",
+  "download": "https://github.com/5esimforall/mod-manager/releases/download/v0.2.3/mod-manager-v0.2.3.zip",
   "esmodules": [
     "scripts/main.mjs"
   ],
