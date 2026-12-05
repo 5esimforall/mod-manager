@@ -490,7 +490,7 @@ export class ModManagerApp extends BaseApplicationV2 {
   static DEFAULT_OPTIONS = {
     id: "mod-manager-app",
     tag: "div",
-    classes: ["mod-manager-app"],
+    classes: ["mod-manager-app", "bifrost-theme"],
     window: {
       title: "MODMANAGER.Title",
       icon: "fa-solid fa-diagram-project",
@@ -664,6 +664,7 @@ export class ModManagerApp extends BaseApplicationV2 {
     if (!options.allowUnsaved && this.#state && diffDraft(this.#state.catalog, this.#state.draft).length) {
       const proceed = await foundry.applications.api.DialogV2.confirm({
         modal: true,
+        classes: ["mod-manager-dialog", "bifrost-theme"],
         window: {title: l("Unsaved.Title")},
         content: `<p>${l("Unsaved.Body")}</p>`,
         yes: {label: l("Unsaved.Discard")},
@@ -1511,7 +1512,7 @@ export class ModManagerApp extends BaseApplicationV2 {
       if (!count && key !== filter && !ALWAYS_VISIBLE_FILTERS.has(key)) continue;
       const node = button({
         label: l(FILTER_LABELS[key]),
-        className: `mm-filter ${filter === key ? "is-active" : ""}`,
+        className: "mm-filter",
         pressed: filter === key
       });
       node.dataset.filter = key;
@@ -1527,9 +1528,7 @@ export class ModManagerApp extends BaseApplicationV2 {
     const state = this.#requireState();
     const els = this.#requireEls();
     const grouped = state.viewMode === "grouped";
-    els.viewGrouped.classList.toggle("is-active", grouped);
     els.viewGrouped.setAttribute("aria-pressed", String(grouped));
-    els.viewFlat.classList.toggle("is-active", !grouped);
     els.viewFlat.setAttribute("aria-pressed", String(!grouped));
 
     const canCollapse = grouped && !this.#isFiltered() && state.grouped.length > 0;
@@ -2206,7 +2205,6 @@ export class ModManagerApp extends BaseApplicationV2 {
   #syncPinButton(pin, id) {
     const pinned = this.#requireState().pinned.has(id);
     const tooltip = pinned ? l("Pins.Unpin") : l("Pins.Pin");
-    pin.classList.toggle("is-pinned", pinned);
     pin.setAttribute("aria-pressed", String(pinned));
     pin.dataset.tooltip = tooltip;
     pin.setAttribute("aria-label", tooltip);
@@ -2837,7 +2835,7 @@ export class ModManagerApp extends BaseApplicationV2 {
     const pin = button({
       action: "toggle-pin",
       iconClass: isPinned ? "fa-solid fa-star" : "fa-regular fa-star",
-      className: `mm-row__pin ${isPinned ? "is-pinned" : ""}`,
+      className: "mm-row__pin",
       tooltip: isPinned ? l("Pins.Unpin") : l("Pins.Pin"),
       pressed: isPinned
     });
@@ -3096,17 +3094,12 @@ export class ModManagerApp extends BaseApplicationV2 {
       : null;
     if (scopeGroup) {
       scopeGroup.hidden = !activeGroup;
-      scopeGroup.classList.toggle("is-active", state.scope === "group");
       scopeGroup.setAttribute("aria-pressed", String(state.scope === "group"));
     }
-    scopeAll?.classList.toggle("is-active", state.scope === "all");
     scopeAll?.setAttribute("aria-pressed", String(state.scope === "all"));
-    scopeFocus?.classList.toggle("is-active", state.scope === "focus");
     scopeFocus?.setAttribute("aria-pressed", String(state.scope === "focus"));
-    scopePinned?.classList.toggle("is-active", state.scope === "pinned");
     scopePinned?.setAttribute("aria-pressed", String(state.scope === "pinned"));
     scopePinned?.classList.toggle("is-disabled", state.pinned.size === 0);
-    isolated?.classList.toggle("is-active", state.showIsolated);
     isolated?.setAttribute("aria-pressed", String(state.showIsolated));
   }
 
@@ -3531,6 +3524,7 @@ export class ModManagerApp extends BaseApplicationV2 {
     content.append(element("p", "mm-dialog-hint", l("Confirm.Cascade.Hint")));
     return Boolean(await foundry.applications.api.DialogV2.confirm({
       modal: true,
+      classes: ["mod-manager-dialog", "bifrost-theme"],
       window: {title: l("Confirm.Cascade.Title")},
       content,
       yes: {label: l("Confirm.Cascade.Yes")},
@@ -3551,6 +3545,7 @@ export class ModManagerApp extends BaseApplicationV2 {
     content.append(list);
     return Boolean(await foundry.applications.api.DialogV2.confirm({
       modal: true,
+      classes: ["mod-manager-dialog", "bifrost-theme"],
       window: {title: l("Confirm.Conflicts.Title")},
       content,
       yes: {label: l("Confirm.Conflicts.Yes")},
@@ -3578,6 +3573,7 @@ export class ModManagerApp extends BaseApplicationV2 {
     content.append(element("p", "mm-dialog-hint", l("Confirm.ColdVault.Hint")));
     return Boolean(await foundry.applications.api.DialogV2.confirm({
       modal: true,
+      classes: ["mod-manager-dialog", "bifrost-theme"],
       window: {title: l("Confirm.ColdVault.Title")},
       content,
       yes: {label: l("Confirm.ColdVault.Yes")},
@@ -3613,6 +3609,7 @@ export class ModManagerApp extends BaseApplicationV2 {
     content.append(element("p", "mm-dialog-hint", l("Confirm.ColdVaultDisable.Hint")));
     return Boolean(await foundry.applications.api.DialogV2.confirm({
       modal: true,
+      classes: ["mod-manager-dialog", "bifrost-theme"],
       window: {title: l("Confirm.ColdVaultDisable.Title")},
       content,
       yes: {label: l("Confirm.ColdVaultDisable.Yes")},
@@ -3684,6 +3681,7 @@ export class ModManagerApp extends BaseApplicationV2 {
     content.append(list);
     new foundry.applications.api.DialogV2({
       modal: true,
+      classes: ["mod-manager-dialog", "bifrost-theme"],
       window: {title},
       content,
       buttons: [{action: "close", label: l("Common.Close"), default: true}]
@@ -3695,6 +3693,7 @@ export class ModManagerApp extends BaseApplicationV2 {
     if (!diffDraft(state.catalog, state.draft).length) return;
     const proceed = await foundry.applications.api.DialogV2.confirm({
       modal: true,
+      classes: ["mod-manager-dialog", "bifrost-theme"],
       window: {title: l("Confirm.Discard.Title")},
       content: `<p>${l("Confirm.Discard.Body")}</p>`,
       yes: {label: l("Confirm.Discard.Yes")},
@@ -3740,6 +3739,7 @@ export class ModManagerApp extends BaseApplicationV2 {
     if (this.hasUnsavedChanges()) {
       const discardDraft = await foundry.applications.api.DialogV2.confirm({
         modal: true,
+        classes: ["mod-manager-dialog", "bifrost-theme"],
         window: {title: l("Reload.UnsavedTitle")},
         content: `<p>${l("Reload.UnsavedBody")}</p>`,
         yes: {label: l("Reload.UnsavedYes")},
@@ -3749,6 +3749,7 @@ export class ModManagerApp extends BaseApplicationV2 {
     }
     const proceed = await foundry.applications.api.DialogV2.confirm({
       modal: true,
+      classes: ["mod-manager-dialog", "bifrost-theme"],
       window: {title: l("Reload.Title")},
       content: `<p>${plural(pending, "Reload.BodyOne", "Reload.Body")}</p>`,
       yes: {label: l("Reload.Now")},

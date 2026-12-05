@@ -246,7 +246,7 @@ test("graph opens on demand across triggers and closes cleanly with Escape", asy
   app.element.querySelector('[data-group-id="eco:lib"] [data-action="open-graph-group"]').click();
   assert.equal(app.element.querySelector(".mm-graph-overlay").hidden, false);
   assert.equal(app.element.querySelector('[data-action="scope-group"]').hidden, false);
-  assert.equal(app.element.querySelector('[data-action="scope-group"]').classList.contains("is-active"), true);
+  assert.equal(app.element.querySelector('[data-action="scope-group"]').getAttribute("aria-pressed"), "true");
   assert.equal(app.element.querySelectorAll(".mm-node").length, 2);
   keydown(document.activeElement, "Escape");
   assert.equal(app.element.querySelector(".mm-graph-overlay").hidden, true);
@@ -280,7 +280,7 @@ test("starred shelf appears, allows direct toggling, and persists stars", async 
   assert.equal(pinnedGraph.getAttribute("aria-label"), pinnedGraph.dataset.tooltip);
   assert.equal(card.textContent, "feature");
   assert.equal(card.querySelector("button, input"), card.firstElementChild.querySelector("input"));
-  assert.ok(card.querySelector(".mm-row__actions .is-pinned .fa-solid.fa-star"));
+  assert.ok(card.querySelector('.mm-row__actions [aria-pressed="true"] .fa-solid.fa-star'));
   assert.ok(card.querySelector(".mm-row__actions [data-action='open-graph-module']"));
 
   const starredInput = app.element.querySelector('.mm-starred-card[data-node-id="feature"] input[data-action="toggle-module"]');

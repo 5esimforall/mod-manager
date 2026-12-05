@@ -21,8 +21,10 @@
 - `module/scripts/graph-layout.mjs`：确定性力导向布局、组件打包与视图适配。
 - `module/scripts/app.mjs`：ApplicationV2 分组工作台、星标区、详情检视器与弹出式关系图。
 - `module/scripts/main.mjs`：设置、设置菜单、快捷键与原生按钮拦截。
+- `module/styles/mod-manager.css`：工作台组件样式，颜色只取共享灰紫主题的 `--bf-*` 令牌，同一套规则覆盖 Foundry 明暗两种配色。
+- `module/styles/shared/theme.css`：由同级 [Bifrost](../bifrost/README.md#界面主题) 同步生成的共享主题，提供色板、窗口外框与原生控件配色；Bifrost 源文件更新后运行 `npm run sync:shared`。
 - `tests/`：领域逻辑、分组、布局和 DOM 行为测试。
-- `tools/package.mjs`：生成发行 ZIP；`tools/check-lang.mjs`：检查本地化键覆盖。
+- `tools/package.mjs`：生成发行 ZIP；`tools/check-lang.mjs`：检查本地化键覆盖；`tools/sync-shared.mjs`：同步或校验共享主题。
 - `dist/`：打包输出，不纳入版本管理。
 
 ## 开发与验证
@@ -35,7 +37,7 @@ npm test
 npm run check
 ```
 
-`npm test` 运行领域、分组、布局和 jsdom 界面测试；`npm run check` 检查本地化键、脚本与打包工具语法以及 `types/catalog.d.ts` 与核心脚本（`tsc --noEmit`）的静态类型。
+`npm test` 运行领域、分组、布局和 jsdom 界面测试；`npm run check` 校验共享主题与 Bifrost 源文件零漂移（缺少同级 `bifrost` 检出时跳过），并检查本地化键、脚本与打包工具语法以及 `types/catalog.d.ts` 与核心脚本（`tsc --noEmit`）的静态类型。
 
 界面变更通过隔离的 Foundry V13 实例验证：使用工作区根目录的 `tools/fvtt-dev.mjs` 将 `module/` 链接到隔离数据目录，使用独立世界副本和端口，不修改正在运行的用户世界。
 
